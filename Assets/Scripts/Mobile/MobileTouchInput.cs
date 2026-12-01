@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.EventSystems;
@@ -23,8 +24,8 @@ namespace MechChess.Mobile
         public float maxZoomDistance = 16.0f;
 
         [Header("Touch Thresholds")]
-        public float tapMaxDistance = 15f;
-        public float tapMaxDuration = 0.35f;
+        public float tapMaxDistance = 35f;
+        public float tapMaxDuration = 0.45f;
 
         private Camera _mainCamera;
         private float _currentDistance = 8.8f;
@@ -52,6 +53,9 @@ namespace MechChess.Mobile
         private Vector2 _touchStartPos;
         private float _touchStartTime;
         private bool _isSwiping = false;
+        private bool _trackingSingleTouch = false;
+        private float _lastTouchActivityTime = -10f;
+        private readonly List<RaycastResult> _uiRaycastResults = new List<RaycastResult>();
 
         private void Awake()
         {
@@ -141,6 +145,21 @@ namespace MechChess.Mobile
             return EventSystem.current.IsPointerOverGameObject();
         }
 
+        private bool IsScreenPointOverUI(Vector2 screenPoint)
+        {
+            if (EventSystem.current == null) return false;
+            var eventData = new PointerEventData(EventSystem.current) { position = screenPoint };
+            _uiRaycastResults.Clear();
+            EventSystem.current.RaycastAll(eventData, _uiRaycastResults);
+            return _uiRaycastResults.Count > 0;
+        }
+
+        private float GetEffectiveTapMaxDistance()
+        {
+            float dpiThreshold = Screen.dpi > 0f ? Screen.dpi * 0.18f : 35f;
+            return Mathf.Max(tapMaxDistance, dpiThreshold);
+        }
+
         private void HandleModernTouchInput()
         {
             Touchscreen ts = Touchscreen.current;
@@ -152,51 +171,21 @@ namespace MechChess.Mobile
                 if (ts.touches[i].press.isPressed) activeTouches++;
             }
 
-            if (activeTouches == 1)
+            var primary = ts.primaryTouch;
+            bool primaryPressedThisFrame = primary.press.wasPressedThisFrame;
+            bool primaryReleasedThisFrame = primary.press.wasReleasedThisFrame;
+
+            if (activeTouches > 0 || primaryPressedThisFrame || primaryReleasedThisFrame)
             {
-                var primary = ts.primaryTouch;
-                Vector2 curPos = primary.position.ReadValue();
-                Vector2 delta = primary.delta.ReadValue();
-                int touchId = primary.touchId.ReadValue();
-
-                if (primary.press.wasPressedThisFrame)
-                {
-                    if (IsPointerOverUI(touchId)) return;
-                    _touchStartPos = curPos;
-                    _touchStartTime = Time.time;
-                    _isSwiping = false;
-                }
-                else if (primary.press.isPressed)
-                {
-                    if (IsPointerOverUI(touchId) && !_isSwiping) return;
-
-                    float dist = Vector2.Distance(curPos, _touchStartPos);
-                    if (dist > tapMaxDistance)
-                    {
-                        _isSwiping = true;
-                        _yaw += delta.x * rotationSpeed;
-                        _pitch -= delta.y * rotationSpeed;
-                        _pitch = Mathf.Clamp(_pitch, 15f, 85f);
-                        UpdateCameraTransform();
-                    }
-                }
-
-                if (primary.press.wasReleasedThisFrame)
-                {
-                    if (IsPointerOverUI(touchId) && !_isSwiping) return;
-
-                    float duration = Time.time - _touchStartTime;
-                    float dist = Vector2.Distance(curPos, _touchStartPos);
-
-                    if (!_isSwiping && duration <= tapMaxDuration && dist <= tapMaxDistance)
-                    {
-                        ProcessTapRaycast(curPos);
-                    }
-                }
+                _lastTouchActivityTime = Time.unscaledTime;
             }
-            else if (activeTouches >= 2)
+
+            // 2-finger pinch-to-zoom cancels any pending single-finger tap
+            if (activeTouches >= 2)
             {
-                // 2-finger pinch-to-zoom
+                _trackingSingleTouch = false;
+                _isSwiping = true;
+
                 var touch0 = ts.touches[0];
                 var touch1 = ts.touches[1];
 
@@ -216,6 +205,53 @@ namespace MechChess.Mobile
                 _currentDistance = Mathf.Clamp(_currentDistance, minZoomDistance, maxZoomDistance);
 
                 UpdateCameraTransform();
+                return;
+            }
+
+            Vector2 curPos = primary.position.ReadValue();
+            float maxTapDist = GetEffectiveTapMaxDistance();
+
+            if (primaryPressedThisFrame)
+            {
+                if (IsScreenPointOverUI(curPos))
+                {
+                    _trackingSingleTouch = false;
+                    return;
+                }
+                _trackingSingleTouch = true;
+                _touchStartPos = curPos;
+                _touchStartTime = Time.unscaledTime;
+                _isSwiping = false;
+            }
+
+            if (_trackingSingleTouch && primary.press.isPressed && !primaryPressedThisFrame)
+            {
+                float dist = Vector2.Distance(curPos, _touchStartPos);
+                if (dist > maxTapDist)
+                {
+                    _isSwiping = true;
+                    Vector2 delta = primary.delta.ReadValue();
+                    _yaw += delta.x * rotationSpeed;
+                    _pitch -= delta.y * rotationSpeed;
+                    _pitch = Mathf.Clamp(_pitch, 15f, 85f);
+                    UpdateCameraTransform();
+                }
+            }
+
+            // IMPORTANT: Checked outside `activeTouches == 1` because on the release frame
+            // `isPressed` is already false (so `activeTouches == 0`).
+            if (_trackingSingleTouch && primaryReleasedThisFrame)
+            {
+                _trackingSingleTouch = false;
+                if (IsScreenPointOverUI(curPos)) return;
+
+                float duration = Time.unscaledTime - _touchStartTime;
+                float dist = Vector2.Distance(curPos, _touchStartPos);
+
+                if (!_isSwiping && duration <= tapMaxDuration && dist <= maxTapDist)
+                {
+                    ProcessTapRaycast(curPos);
+                }
             }
         }
 
@@ -223,6 +259,9 @@ namespace MechChess.Mobile
         {
             Mouse mouse = Mouse.current;
             if (mouse == null) return;
+
+            // Ignore synthetic mouse events emitted alongside real touchscreen input on mobile
+            if (Time.unscaledTime - _lastTouchActivityTime < 0.25f) return;
 
             // Right-click drag to orbit
             if (mouse.rightButton.isPressed)
@@ -246,21 +285,28 @@ namespace MechChess.Mobile
             // Left-click tap on PC
             if (mouse.leftButton.wasPressedThisFrame)
             {
-                if (IsPointerOverUI()) return;
-
                 Vector2 mousePos = mouse.position.ReadValue();
+                if (IsScreenPointOverUI(mousePos)) return;
+
                 ProcessTapRaycast(mousePos);
             }
         }
 
         private void ProcessTapRaycast(Vector2 screenPoint)
         {
-            if (_mainCamera == null) return;
-            if (IsPointerOverUI()) return;
+            Camera cam = (_mainCamera != null && _mainCamera.isActiveAndEnabled) ? _mainCamera : Camera.main;
+            if (cam == null) return;
+            if (IsScreenPointOverUI(screenPoint)) return;
 
-            Ray ray = _mainCamera.ScreenPointToRay(screenPoint);
-            if (Physics.Raycast(ray, out RaycastHit hit, 100f))
+            Ray ray = cam.ScreenPointToRay(screenPoint);
+            RaycastHit[] hits = Physics.RaycastAll(ray, 300f);
+            if (hits == null || hits.Length == 0) return;
+            System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+            foreach (var hit in hits)
             {
+                if (hit.collider == null) continue;
+
                 // Check if hit a ChessPiece3D
                 ChessPiece3D piece = hit.collider.GetComponentInParent<ChessPiece3D>();
                 if (piece != null && ChessBoard3DManager.Instance != null)
@@ -274,6 +320,7 @@ namespace MechChess.Mobile
                 if (tileReceiver != null && ChessBoard3DManager.Instance != null)
                 {
                     tileReceiver.OnTileClicked?.Invoke(tileReceiver.file, tileReceiver.rank);
+                    return;
                 }
             }
         }

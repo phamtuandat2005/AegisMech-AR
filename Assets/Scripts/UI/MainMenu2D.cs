@@ -365,6 +365,10 @@ namespace MechChess.UI
         private readonly Text[] _profileTabTexts = new Text[3];
         private readonly GameObject[] _profileTabContainers = new GameObject[3];
         private Transform _profileSkinsScrollContent;
+        private int _matchHistoryFilter = 0; // 0 = All, 1 = Online, 2 = Vs AI
+        private readonly Image[] _matchHistoryFilterBgs = new Image[3];
+        private readonly Text[] _matchHistoryFilterTxts = new Text[3];
+        private bool _isFetchingMatchHistory = false;
 
         // Tutorial Modal State (4 tabs: Cơ bản, Luật chơi, Các quân cờ, AR; 20 pages total)
         private TutorialTabType _selectedTutorialTab = TutorialTabType.Basics;
@@ -2772,8 +2776,8 @@ namespace MechChess.UI
             List<(string name, int elo, string status, string flag, Sprite avatar)> displayFriends = new List<(string, int, string, string, Sprite)>();
 
             // Add all real online players first
-            Sprite roundAv = ArcaneAssetLoader.LoadArcaneSprite("profile_avatar_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("user_avatar.png");
-            Sprite aiAv = ArcaneAssetLoader.LoadArcaneSprite("profile_vs_ai_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("ai_portrait_full.png");
+            Sprite roundAv = AvatarCatalog.GetRoundSprite("profile_avatar_round.png") ?? AvatarCatalog.GetRoundSprite("user_avatar.png");
+            Sprite aiAv = AvatarCatalog.GetRoundSprite("profile_vs_ai_round.png") ?? AvatarCatalog.GetRoundSprite("ai_portrait_full.png");
 
             foreach (var rp in realPlayers)
             {
@@ -4832,9 +4836,12 @@ namespace MechChess.UI
                 Image bg = tabObj.AddComponent<Image>();
                 bg.sprite = MedievalUIAssetLoader.GetSprite("tab_tutorial_gold_inactive");
                 bg.type = Image.Type.Sliced;
+                bg.raycastTarget = true;
                 _tutorialTabBgs[i] = bg;
 
                 Button btn = tabObj.AddComponent<Button>();
+                btn.targetGraphic = bg;
+                btn.navigation = new Navigation { mode = Navigation.Mode.None };
                 btn.onClick.AddListener(() => SwitchTutorialTab((TutorialTabType)tabIdx));
                 tabObj.AddComponent<MenuButtonEffect>();
 
@@ -5055,7 +5062,10 @@ namespace MechChess.UI
                                        ?? MedievalUIAssetLoader.GetSprite("btn_blank_dark_gold");
             _tutorialBtnPrevBg.type = Image.Type.Simple;
             _tutorialBtnPrevBg.preserveAspect = true;
+            _tutorialBtnPrevBg.raycastTarget = true;
             _tutorialBtnPrev = prevBtnObj.AddComponent<Button>();
+            _tutorialBtnPrev.targetGraphic = _tutorialBtnPrevBg;
+            _tutorialBtnPrev.navigation = new Navigation { mode = Navigation.Mode.None };
             _tutorialBtnPrev.onClick.AddListener(PreviousTutorialPage);
             prevBtnObj.AddComponent<MenuButtonEffect>();
             RectTransform pRt = prevBtnObj.GetComponent<RectTransform>();
@@ -5073,6 +5083,7 @@ namespace MechChess.UI
             _tutorialPageIndicatorTxt.fontStyle = FontStyle.Bold;
             _tutorialPageIndicatorTxt.alignment = TextAnchor.MiddleCenter;
             _tutorialPageIndicatorTxt.color = new Color(0.96f, 0.90f, 0.75f);
+            _tutorialPageIndicatorTxt.raycastTarget = false;
             MakeTextCrisp(_tutorialPageIndicatorTxt);
             RectTransform indRt = indObj.GetComponent<RectTransform>();
             indRt.anchoredPosition = new Vector2(0f, 0f);
@@ -5086,7 +5097,10 @@ namespace MechChess.UI
                                        ?? MedievalUIAssetLoader.GetSprite("btn_blank_dark_gold");
             _tutorialBtnNextBg.type = Image.Type.Simple;
             _tutorialBtnNextBg.preserveAspect = true;
+            _tutorialBtnNextBg.raycastTarget = true;
             _tutorialBtnNext = nextBtnObj.AddComponent<Button>();
+            _tutorialBtnNext.targetGraphic = _tutorialBtnNextBg;
+            _tutorialBtnNext.navigation = new Navigation { mode = Navigation.Mode.None };
             _tutorialBtnNext.onClick.AddListener(NextTutorialPage);
             nextBtnObj.AddComponent<MenuButtonEffect>();
             RectTransform nRt = nextBtnObj.GetComponent<RectTransform>();
@@ -5095,7 +5109,19 @@ namespace MechChess.UI
             _tutorialBtnNextTxt = CreateTextComp(nextBtnObj.transform, AegisLocalization.T("Tiếp tục  ➔", "Next  ➔"), 20, FontStyle.Bold, new Color(1.0f, 0.94f, 0.80f), font, Vector2.zero, new Vector2(210f, 48f));
             MakeTextCrisp(_tutorialBtnNextTxt, new Color(0.10f, 0.05f, 0.02f, 0.95f));
 
-            // Ensure Royal Close Button is on top-most visual layer
+            // Disable raycastTarget on decorative tutorial elements so clicks never get blocked
+            _tutorialDiagramImg.raycastTarget = false;
+            capBg.raycastTarget = false;
+            _tutorialCaptionTxt.raycastTarget = false;
+            _tutorialBadgeTxt.raycastTarget = false;
+            _tutorialTitleTxt.raycastTarget = false;
+            _tutorialOverviewTxt.raycastTarget = false;
+            tipBg.raycastTarget = false;
+            _tutorialTipTxt.raycastTarget = false;
+
+            // Ensure interactive layers are on top
+            tabsHeader.transform.SetAsLastSibling();
+            footer.transform.SetAsLastSibling();
             if (tutCloseBtn != null) tutCloseBtn.transform.SetAsLastSibling();
 
             // Initialize display
@@ -5144,6 +5170,7 @@ namespace MechChess.UI
                 else
                 {
                     ShowToast(AegisLocalization.T("Bạn đã hoàn thành toàn bộ hệ thống Hướng dẫn!", "You completed the entire Tutorial!"), ToastType.Success);
+                    CloseModal(_tutorialModal);
                 }
             }
         }
@@ -7970,13 +7997,30 @@ namespace MechChess.UI
             if (MechChess.Chess3D.ChessBoard3DManager.Instance != null && MechChess.Chess3D.ChessBoard3DManager.Instance.TotalMovesCount > 0)
             {
                 int moves = MechChess.Chess3D.ChessBoard3DManager.Instance.TotalMovesCount;
-                bool isAi = (_lastLaunchMode == GameLaunchMode.VersusAI);
-                bool isOnline = (_lastLaunchMode == GameLaunchMode.OnlineMultiplayer);
-                string oppName = isAi
-                    ? (_selectedAIDifficulty == 1 ? "Cyber AI (Dễ)" :
-                       _selectedAIDifficulty == 2 ? "Cyber AI (Trung bình)" :
-                       _selectedAIDifficulty == 3 ? "Cyber AI (Khó)" : "Cyber AI (Rất khó)")
-                    : "VS Player (Online)";
+                bool isOnline = (_lastLaunchMode == GameLaunchMode.OnlineMultiplayer)
+                             || (OnlineMultiplayerManager.Instance != null && OnlineMultiplayerManager.Instance.IsOnlineMatch)
+                             || (LichessBridge.Instance != null && LichessBridge.Instance.IsInLichessMatch);
+                bool isAi = !isOnline && (_lastLaunchMode == GameLaunchMode.VersusAI || MechChess.Chess3D.ChessBoard3DManager.Instance.isVsAI);
+                string oppName;
+                if (isOnline)
+                {
+                    if (OnlineMultiplayerManager.Instance != null && !string.IsNullOrEmpty(OnlineMultiplayerManager.Instance.OpponentName))
+                        oppName = OnlineMultiplayerManager.Instance.OpponentName;
+                    else if (LichessBridge.Instance != null && !string.IsNullOrEmpty(LichessBridge.Instance.OpponentName))
+                        oppName = LichessBridge.Instance.OpponentName;
+                    else
+                        oppName = "Online Rival";
+                }
+                else if (isAi)
+                {
+                    oppName = (_selectedAIDifficulty == 1 ? "Cyber AI (Dễ)" :
+                               _selectedAIDifficulty == 2 ? "Cyber AI (Trung bình)" :
+                               _selectedAIDifficulty == 3 ? "Cyber AI (Khó)" : "Cyber AI (Rất khó)");
+                }
+                else
+                {
+                    oppName = AegisLocalization.T("Người chơi 2 (Cục bộ)", "Player 2 (Local)");
+                }
 
                 if (UserAccountManager.Instance != null)
                 {
@@ -8449,10 +8493,11 @@ namespace MechChess.UI
 
             // Securely record match result to Supabase database via FastAPI and local storage
             string matchRes = isAborted ? "aborted" : (isDraw ? "draw" : (victory ? "win" : "loss"));
-            bool isAi = (_lastLaunchMode == GameLaunchMode.VersusAI);
             bool isOnlinePvP = (_lastLaunchMode == GameLaunchMode.OnlineMultiplayer) ||
                                (OnlineMultiplayerManager.Instance != null && OnlineMultiplayerManager.Instance.IsOnlineMatch) ||
                                (LichessBridge.Instance != null && LichessBridge.Instance.IsInLichessMatch);
+            bool isAi = !isOnlinePvP && (_lastLaunchMode == GameLaunchMode.VersusAI ||
+                        (MechChess.Chess3D.ChessBoard3DManager.Instance != null && MechChess.Chess3D.ChessBoard3DManager.Instance.isVsAI));
 
             string oppName;
             int oppElo = 1200;
@@ -8554,13 +8599,13 @@ namespace MechChess.UI
             {
                 id = "last_" + System.DateTime.UtcNow.Ticks,
                 opponent_name = oppName,
-                is_ai = !isOnlinePvP,
+                is_ai = isAi,
                 player_role = myRole,
                 result = matchRes,
                 moves_count = safeMoves,
                 duration_sec = safeDuration,
                 duration_seconds = safeDuration,
-                ended_at = System.DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                ended_at = System.DateTime.Now.ToString("dd/MM/yyyy HH:mm"),
                 created_at = System.DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
                 moves = uciMoves,
                 san_moves = sanMoves,
@@ -8569,7 +8614,7 @@ namespace MechChess.UI
 
             if (UserAccountManager.Instance != null)
             {
-                UserAccountManager.Instance.RecordMatchResult(matchRes, oppName, isAi: !isOnlinePvP, myRole, safeMoves, safeDuration, oppElo, isOnlinePvP, uciMoves, sanMoves, pgn, (ok, res) =>
+                UserAccountManager.Instance.RecordMatchResult(matchRes, oppName, isAi: isAi, myRole, safeMoves, safeDuration, oppElo, isOnlinePvP, uciMoves, sanMoves, pgn, (ok, res) =>
                 {
                     if (res != null)
                     {
@@ -8885,11 +8930,10 @@ namespace MechChess.UI
                 txtRt.offsetMax = Vector2.zero;
             }
 
-            // Tab 0 Content: Match History Container (Recessed Dark Card)
+            // Tab 0 Content: Match History Container (Recessed Dark Card with Online/AI Filters + ScrollView)
             GameObject historyContainer = new GameObject("Tab0_MatchHistory");
             historyContainer.transform.SetParent(rightPanel.transform, false);
             _profileTabContainers[0] = historyContainer;
-            _matchHistoryRowsParent = historyContainer.transform;
             Image hcBg = historyContainer.AddComponent<Image>();
             hcBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(620, 470, 18f, new Color(0.02f, 0.05f, 0.10f, 0.94f), ColMutedBorder, 1.2f);
             hcBg.type = Image.Type.Sliced;
@@ -8897,21 +8941,103 @@ namespace MechChess.UI
             hcRt.anchoredPosition = new Vector2(0f, -20f);
             hcRt.sizeDelta = new Vector2(620f, 470f);
 
-            // Horizontal row dividers in Match History
-            float[] rowDivY = { 60f, -60f };
-            for (int rd = 0; rd < 2; rd++)
+            // Filter Pills: All / Online / Vs AI
+            GameObject filterBar = new GameObject("HistoryFilterBar", typeof(RectTransform));
+            filterBar.transform.SetParent(historyContainer.transform, false);
+            RectTransform fbRt = filterBar.GetComponent<RectTransform>();
+            fbRt.anchorMin = new Vector2(0.5f, 1f);
+            fbRt.anchorMax = new Vector2(0.5f, 1f);
+            fbRt.pivot = new Vector2(0.5f, 1f);
+            fbRt.anchoredPosition = new Vector2(0f, -12f);
+            fbRt.sizeDelta = new Vector2(584f, 36f);
+
+            string[] filterLabels = {
+                AegisLocalization.T("Tất cả", "All"),
+                AegisLocalization.T("Online", "Online"),
+                AegisLocalization.T("Đấu với máy", "Vs AI")
+            };
+            float[] filterX = { -194f, 0f, 194f };
+            for (int fi = 0; fi < 3; fi++)
             {
-                GameObject rdivObj = new GameObject("RowDiv_" + rd);
-                rdivObj.transform.SetParent(historyContainer.transform, false);
-                Image rdivImg = rdivObj.AddComponent<Image>();
-                rdivImg.color = new Color(0.08f, 0.28f, 0.45f, 0.50f);
-                RectTransform rdrt = rdivObj.GetComponent<RectTransform>();
-                rdrt.anchoredPosition = new Vector2(0f, rowDivY[rd]);
-                rdrt.sizeDelta = new Vector2(560f, 1.5f);
+                int capturedFi = fi;
+                GameObject fBtnObj = new GameObject("Filter_" + fi, typeof(RectTransform));
+                fBtnObj.transform.SetParent(filterBar.transform, false);
+                Image fBg = fBtnObj.AddComponent<Image>();
+                fBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(180, 34, 10f,
+                    fi == _matchHistoryFilter ? new Color(0.14f, 0.28f, 0.44f, 0.95f) : new Color(0.05f, 0.09f, 0.16f, 0.90f),
+                    fi == _matchHistoryFilter ? ColGoldBorder : ColMutedBorder, 1.2f);
+                fBg.type = Image.Type.Sliced;
+                _matchHistoryFilterBgs[fi] = fBg;
+
+                Button fBtn = fBtnObj.AddComponent<Button>();
+                fBtn.targetGraphic = fBg;
+                fBtn.navigation = new Navigation { mode = Navigation.Mode.None };
+                fBtn.onClick.AddListener(() => SetMatchHistoryFilter(capturedFi));
+                fBtnObj.AddComponent<MenuButtonEffect>();
+
+                RectTransform fRt = fBtnObj.GetComponent<RectTransform>();
+                fRt.anchoredPosition = new Vector2(filterX[fi], 0f);
+                fRt.sizeDelta = new Vector2(182f, 34f);
+
+                Text fTxt = CreateTextComp(fBtnObj.transform, filterLabels[fi], 15, FontStyle.Bold,
+                    fi == _matchHistoryFilter ? ColGoldBorder : new Color(0.75f, 0.84f, 0.94f),
+                    font, Vector2.zero, new Vector2(174f, 30f));
+                _matchHistoryFilterTxts[fi] = fTxt;
             }
 
-            // Real dynamic match rows populated directly from player history
-            LoadDynamicMatchHistory();
+            // ScrollView for Match History rows (supports 30+ Online & AI matches)
+            GameObject histScrollObj = new GameObject("HistoryScrollView", typeof(RectTransform));
+            histScrollObj.transform.SetParent(historyContainer.transform, false);
+            RectTransform hsRt = histScrollObj.GetComponent<RectTransform>();
+            hsRt.anchorMin = new Vector2(0f, 0f);
+            hsRt.anchorMax = new Vector2(1f, 1f);
+            hsRt.offsetMin = new Vector2(14f, 14f);
+            hsRt.offsetMax = new Vector2(-14f, -56f);
+
+            ScrollRect histSr = histScrollObj.AddComponent<ScrollRect>();
+            histSr.horizontal = false;
+            histSr.vertical = true;
+            histSr.movementType = ScrollRect.MovementType.Elastic;
+            histSr.scrollSensitivity = 32f;
+
+            GameObject histViewport = new GameObject("Viewport", typeof(RectTransform));
+            histViewport.transform.SetParent(histScrollObj.transform, false);
+            RectTransform hvpRt = histViewport.GetComponent<RectTransform>();
+            hvpRt.anchorMin = Vector2.zero;
+            hvpRt.anchorMax = Vector2.one;
+            hvpRt.offsetMin = Vector2.zero;
+            hvpRt.offsetMax = Vector2.zero;
+            histViewport.AddComponent<RectMask2D>();
+            Image hvpImg = histViewport.AddComponent<Image>();
+            hvpImg.color = new Color(0f, 0f, 0f, 0.004f);
+            histSr.viewport = hvpRt;
+
+            GameObject histContent = new GameObject("Content", typeof(RectTransform));
+            histContent.transform.SetParent(histViewport.transform, false);
+            RectTransform hctRt = histContent.GetComponent<RectTransform>();
+            hctRt.anchorMin = new Vector2(0f, 1f);
+            hctRt.anchorMax = new Vector2(1f, 1f);
+            hctRt.pivot = new Vector2(0.5f, 1f);
+            hctRt.anchoredPosition = Vector2.zero;
+            hctRt.sizeDelta = new Vector2(0f, 0f);
+
+            VerticalLayoutGroup hVlg = histContent.AddComponent<VerticalLayoutGroup>();
+            hVlg.spacing = 10f;
+            hVlg.padding = new RectOffset(4, 4, 4, 8);
+            hVlg.childAlignment = TextAnchor.UpperCenter;
+            hVlg.childControlWidth = true;
+            hVlg.childControlHeight = false;
+            hVlg.childForceExpandWidth = true;
+            hVlg.childForceExpandHeight = false;
+
+            ContentSizeFitter hCsf = histContent.AddComponent<ContentSizeFitter>();
+            hCsf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            hCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            histSr.content = hctRt;
+            _matchHistoryRowsParent = histContent.transform;
+
+            LoadDynamicMatchHistory(false);
 
             // Tab 1 Content: Achievements (Thành tích)
             GameObject achContainer = new GameObject("Tab1_Achievements");
@@ -9224,7 +9350,7 @@ namespace MechChess.UI
                 AegisAudioManager.PlayModalOpen();
                 if (_profileSwitchAccountBtnObj != null) _profileSwitchAccountBtnObj.SetActive(true);
                 UpdateUserProfileUI();
-                LoadDynamicMatchHistory();
+                SwitchProfileTab(0);
                 PopulateProfileSkinsUI();
                 if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
                 {
@@ -11566,11 +11692,22 @@ namespace MechChess.UI
 
         public void OpenTutorialModal()
         {
+            if (_menuCanvasObj != null)
+            {
+                _menuCanvasObj.SetActive(true);
+                if (_isInGameMatch)
+                {
+                    Canvas c = _menuCanvasObj.GetComponent<Canvas>();
+                    if (c != null) c.sortingOrder = 200;
+                }
+            }
             CloseAllModals();
             if (!_isInGameMatch) EnsureBaseScreenActive();
             if (_tutorialModal != null)
             {
                 _tutorialModal.SetActive(true);
+                _tutorialModal.transform.SetAsLastSibling();
+                if (_toastContainer != null) _toastContainer.transform.SetAsLastSibling();
                 AegisAudioManager.PlayModalOpen();
                 UpdateTutorialUI();
             }
@@ -12173,125 +12310,204 @@ namespace MechChess.UI
             if (_profileModalLossesComp != null) _profileModalLossesComp.text = pvpLosses.ToString();
             if (_profileModalDrawsComp != null) _profileModalDrawsComp.text = pvpDraws.ToString();
 
-            // Dynamic match history refresh
-            LoadDynamicMatchHistory();
+            // Dynamic match history refresh (render local immediately; remote fetch happens when opening Profile/Tab)
+            LoadDynamicMatchHistory(false);
         }
 
-        public void LoadDynamicMatchHistory()
+        private void SetMatchHistoryFilter(int filterIndex)
+        {
+            if (_matchHistoryFilter != filterIndex) AegisAudioManager.PlayTabSwitch();
+            _matchHistoryFilter = Mathf.Clamp(filterIndex, 0, 2);
+
+            for (int i = 0; i < 3; i++)
+            {
+                bool active = (i == _matchHistoryFilter);
+                if (_matchHistoryFilterBgs[i] != null)
+                {
+                    _matchHistoryFilterBgs[i].sprite = ArcaneAssetLoader.GetGlassBoxSprite(180, 34, 10f,
+                        active ? new Color(0.14f, 0.28f, 0.44f, 0.95f) : new Color(0.05f, 0.09f, 0.16f, 0.90f),
+                        active ? ColGoldBorder : ColMutedBorder, 1.2f);
+                }
+                if (_matchHistoryFilterTxts[i] != null)
+                {
+                    _matchHistoryFilterTxts[i].color = active ? ColGoldBorder : new Color(0.75f, 0.84f, 0.94f);
+                }
+            }
+
+            RenderMatchHistoryRows();
+        }
+
+        public void LoadDynamicMatchHistory(bool fetchRemote = true)
+        {
+            RenderMatchHistoryRows();
+
+            if (fetchRemote && !_isFetchingMatchHistory && UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
+            {
+                _isFetchingMatchHistory = true;
+                UserAccountManager.Instance.FetchMatchHistory(30, (remoteSuccess, remoteMatches) =>
+                {
+                    _isFetchingMatchHistory = false;
+                    RenderMatchHistoryRows();
+                });
+            }
+        }
+
+        private void RenderMatchHistoryRows()
         {
             if (_matchHistoryRowsParent == null) return;
 
-            // Remove existing dynamic rows or notices (leave RowDiv_ intact)
             for (int c = _matchHistoryRowsParent.childCount - 1; c >= 0; c--)
             {
                 Transform ch = _matchHistoryRowsParent.GetChild(c);
-                if (ch != null && (ch.name.StartsWith("DynamicRow_") || ch.name.StartsWith("EmptyNotice")))
+                if (ch != null)
                 {
                     Destroy(ch.gameObject);
                 }
             }
 
             Font font = GetDefaultFont();
-            List<MatchHistoryItem> localMatches = null;
+            List<MatchHistoryItem> allMatches = null;
             if (UserAccountManager.Instance != null)
             {
-                localMatches = UserAccountManager.Instance.GetLocalMatchHistory();
+                allMatches = UserAccountManager.Instance.GetLocalMatchHistory();
             }
 
-            if (localMatches == null || localMatches.Count == 0)
+            List<MatchHistoryItem> filteredMatches = new List<MatchHistoryItem>();
+            if (allMatches != null)
             {
-                GameObject emptyNotice = new GameObject("EmptyNotice", typeof(RectTransform));
-                emptyNotice.transform.SetParent(_matchHistoryRowsParent, false);
-                RectTransform enRt = emptyNotice.GetComponent<RectTransform>();
-                enRt.anchorMin = new Vector2(0.5f, 0.5f);
-                enRt.anchorMax = new Vector2(0.5f, 0.5f);
-                enRt.pivot = new Vector2(0.5f, 0.5f);
-                enRt.anchoredPosition = new Vector2(0f, 0f);
-                enRt.sizeDelta = new Vector2(500f, 160f);
-
-                CreateTextComp(emptyNotice.transform, AegisLocalization.T("Chưa có ván đấu nào được ghi nhận.", "No match history recorded."), 20, FontStyle.Bold, new Color(0.85f, 0.90f, 0.98f), font, new Vector2(0f, 20f), new Vector2(460f, 32f));
-                CreateTextComp(emptyNotice.transform, AegisLocalization.T("Hãy hoàn thành ván đấu để bắt đầu ghi danh sử sách!", "Complete matches to record your battle chronicles!"), 16, FontStyle.Italic, new Color(0.60f, 0.75f, 0.90f, 0.85f), font, new Vector2(0f, -20f), new Vector2(460f, 32f));
-            }
-            else
-            {
-                float startY = 85f;
-                float rowSpacing = 95f;
-                int count = Mathf.Min(localMatches.Count, 3);
-                for (int i = 0; i < count; i++)
+                foreach (var m in allMatches)
                 {
-                    try
-                    {
-                        var m = localMatches[i];
-                        if (m == null) continue;
-
-                        GameObject rowObj = new GameObject("DynamicRow_" + i, typeof(RectTransform));
-                        rowObj.transform.SetParent(_matchHistoryRowsParent, false);
-                        RectTransform rRt = rowObj.GetComponent<RectTransform>();
-                        rRt.anchorMin = new Vector2(0.5f, 0.5f);
-                        rRt.anchorMax = new Vector2(0.5f, 0.5f);
-                        rRt.pivot = new Vector2(0.5f, 0.5f);
-                        rRt.anchoredPosition = new Vector2(0f, startY - (i * rowSpacing));
-                        rRt.sizeDelta = new Vector2(570f, 75f);
-
-                        // Row Icon
-                        GameObject rIconObj = new GameObject("Icon", typeof(RectTransform));
-                        rIconObj.transform.SetParent(rowObj.transform, false);
-                        Image rIconImg = rIconObj.AddComponent<Image>();
-                        string iconName = m.is_ai ? "profile_vs_ai_icon.png" : "profile_vs_player_icon.png";
-                        Sprite icSp = ArcaneAssetLoader.LoadArcaneSprite(iconName);
-                        if (icSp != null) rIconImg.sprite = icSp;
-                        else rIconImg.color = ColCyanGlow;
-                        rIconImg.preserveAspect = true;
-                        RectTransform riRt = rIconObj.GetComponent<RectTransform>();
-                        riRt.anchorMin = new Vector2(0.5f, 0.5f);
-                        riRt.anchorMax = new Vector2(0.5f, 0.5f);
-                        riRt.pivot = new Vector2(0.5f, 0.5f);
-                        riRt.anchoredPosition = new Vector2(-235f, 0f);
-                        riRt.sizeDelta = new Vector2(46f, 46f);
-
-                        // Opponent Name
-                        string oppTitle = !string.IsNullOrEmpty(m.opponent_name) ? m.opponent_name : (m.is_ai ? "Cyber AI" : "Online Player");
-                        CreateTextComp(rowObj.transform, oppTitle, 20, FontStyle.Bold, ColTextWhite, font, new Vector2(-75f, 12f), new Vector2(250f, 26f), TextAnchor.MiddleLeft);
-
-                        // Real Date & Time
-                        string endedAtStr = !string.IsNullOrEmpty(m.ended_at) ? m.ended_at : DateTime.Now.ToString("dd/MM/yyyy HH:mm");
-                        CreateTextComp(rowObj.transform, endedAtStr, 15, FontStyle.Normal, new Color(0.60f, 0.75f, 0.90f), font, new Vector2(-75f, -14f), new Vector2(250f, 22f), TextAnchor.MiddleLeft);
-
-                        // Score + Result Color
-                        string scoreStr = !string.IsNullOrEmpty(m.score) ? m.score : (m.result == "win" ? "1 - 0" : (m.result == "loss" ? "0 - 1" : "½ - ½"));
-                        Color scoreCol = (m.result == "win") ? ColGoldBorder : ((m.result == "loss") ? new Color(0.95f, 0.4f, 0.4f) : new Color(0.8f, 0.85f, 0.9f));
-                        CreateTextComp(rowObj.transform, scoreStr, 26, FontStyle.Bold, scoreCol, font, new Vector2(105f, 0f), new Vector2(90f, 36f), TextAnchor.MiddleCenter);
-
-                        // Elo Change (+12 / -8)
-                        string sign = m.elo_change > 0 ? "+" : "";
-                        string eloStr = $"{sign}{m.elo_change}";
-                        Color eloCol = m.elo_change > 0 ? new Color(0f, 0.90f, 0.45f) : (m.elo_change < 0 ? new Color(1f, 0.35f, 0.35f) : new Color(0.6f, 0.8f, 1f));
-                        CreateTextComp(rowObj.transform, $"Elo {eloStr}", 16, FontStyle.Bold, eloCol, font, new Vector2(185f, 0f), new Vector2(80f, 30f), TextAnchor.MiddleCenter);
-
-                        // Review button [🔍]
-                        var curM = m;
-                        CreateMenuActionButton(rowObj.transform, "BtnReview", "🔍", new Vector2(250f, 0f), new Vector2(42f, 36f), ColGlassFill, ColCyanGlow, 18, () =>
-                        {
-                            OpenGameReview(curM);
-                        }, font, ColCyanBorder, 1.2f);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[Profile] Error rendering match row {i}: {ex.Message}");
-                    }
+                    if (m == null) continue;
+                    if (_matchHistoryFilter == 1 && m.is_ai) continue;
+                    if (_matchHistoryFilter == 2 && !m.is_ai) continue;
+                    filteredMatches.Add(m);
                 }
             }
 
-            // Also check for remote match updates in background
-            if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
+            if (filteredMatches.Count == 0)
             {
-                UserAccountManager.Instance.FetchMatchHistory(5, (success, remoteMatches) =>
+                GameObject emptyNotice = new GameObject("EmptyNotice", typeof(RectTransform));
+                emptyNotice.transform.SetParent(_matchHistoryRowsParent, false);
+                LayoutElement eLe = emptyNotice.AddComponent<LayoutElement>();
+                eLe.minHeight = 220f;
+                eLe.preferredHeight = 220f;
+                eLe.flexibleWidth = 1f;
+
+                string emptyTitle = _matchHistoryFilter == 1
+                    ? AegisLocalization.T("Chưa có trận đấu Online nào.", "No online matches recorded yet.")
+                    : (_matchHistoryFilter == 2
+                        ? AegisLocalization.T("Chưa có trận đấu với máy nào.", "No Vs AI matches recorded yet.")
+                        : AegisLocalization.T("Chưa có ván đấu nào được ghi nhận.", "No match history recorded yet."));
+
+                CreateTextComp(emptyNotice.transform, emptyTitle, 20, FontStyle.Bold, new Color(0.85f, 0.90f, 0.98f), font, new Vector2(0f, 18f), new Vector2(520f, 34f));
+                CreateTextComp(emptyNotice.transform, AegisLocalization.T("Hãy hoàn thành một trận Online hoặc Đấu với máy để lưu lịch sử!", "Finish an Online or Vs AI match to record your history!"), 15, FontStyle.Italic, new Color(0.60f, 0.75f, 0.90f, 0.85f), font, new Vector2(0f, -20f), new Vector2(520f, 32f));
+                return;
+            }
+
+            Sprite rowBgSp = ArcaneAssetLoader.GetGlassBoxSprite(576, 82, 12f, new Color(0.04f, 0.09f, 0.16f, 0.92f), new Color(0.14f, 0.34f, 0.52f, 0.65f), 1.0f);
+            Sprite aiRoundSp = AvatarCatalog.GetRoundSprite("profile_vs_ai_round.png");
+            Sprite onlineRoundSp = AvatarCatalog.GetRoundSprite("profile_avatar_round.png");
+
+            int count = Mathf.Min(filteredMatches.Count, 30);
+            for (int i = 0; i < count; i++)
+            {
+                try
                 {
-                    if (success && remoteMatches != null && remoteMatches.Length > 0)
+                    var m = filteredMatches[i];
+                    if (m == null) continue;
+
+                    GameObject rowObj = new GameObject("DynamicRow_" + i, typeof(RectTransform));
+                    rowObj.transform.SetParent(_matchHistoryRowsParent, false);
+                    RectTransform rRt = rowObj.GetComponent<RectTransform>();
+                    rRt.sizeDelta = new Vector2(576f, 82f);
+
+                    Image rowBg = rowObj.AddComponent<Image>();
+                    rowBg.sprite = rowBgSp;
+                    rowBg.type = Image.Type.Sliced;
+
+                    LayoutElement le = rowObj.AddComponent<LayoutElement>();
+                    le.minHeight = 82f;
+                    le.preferredHeight = 82f;
+                    le.flexibleWidth = 1f;
+
+                    GameObject rIconObj = new GameObject("Icon", typeof(RectTransform));
+                    rIconObj.transform.SetParent(rowObj.transform, false);
+                    Image rIconImg = rIconObj.AddComponent<Image>();
+                    Sprite icSp = m.is_ai ? aiRoundSp : onlineRoundSp;
+                    if (icSp != null) rIconImg.sprite = icSp;
+                    else rIconImg.color = m.is_ai ? ColGoldBorder : ColCyanGlow;
+                    rIconImg.preserveAspect = true;
+                    RectTransform riRt = rIconObj.GetComponent<RectTransform>();
+                    riRt.anchorMin = new Vector2(0f, 0.5f);
+                    riRt.anchorMax = new Vector2(0f, 0.5f);
+                    riRt.pivot = new Vector2(0f, 0.5f);
+                    riRt.anchoredPosition = new Vector2(14f, 0f);
+                    riRt.sizeDelta = new Vector2(52f, 52f);
+
+                    string oppTitle = !string.IsNullOrEmpty(m.opponent_name) ? m.opponent_name : (m.is_ai ? "Cyber AI" : "Online Player");
+                    string modeBadge = m.is_ai
+                        ? AegisLocalization.T("Đấu Máy", "Vs AI")
+                        : AegisLocalization.T("Online", "Online");
+                    Color modeCol = m.is_ai ? ColGoldBorder : ColCyanGlow;
+
+                    Text oppTxt = CreateTextComp(rowObj.transform, oppTitle, 18, FontStyle.Bold, ColTextWhite, font, Vector2.zero, new Vector2(240f, 24f), TextAnchor.MiddleLeft);
+                    oppTxt.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+                    oppTxt.rectTransform.anchorMax = new Vector2(0f, 0.5f);
+                    oppTxt.rectTransform.pivot = new Vector2(0f, 0.5f);
+                    oppTxt.rectTransform.anchoredPosition = new Vector2(78f, 16f);
+
+                    string endedAtStr = !string.IsNullOrEmpty(m.ended_at) ? m.ended_at : DateTime.Now.ToString("dd/MM/yyyy HH:mm");
+                    string movesSuffix = m.moves_count > 0 ? $"  •  {m.moves_count} {AegisLocalization.T("nước", "moves")}" : "";
+                    Text metaTxt = CreateTextComp(rowObj.transform, $"[{modeBadge}]  {endedAtStr}{movesSuffix}", 13, FontStyle.Normal, modeCol, font, Vector2.zero, new Vector2(265f, 22f), TextAnchor.MiddleLeft);
+                    metaTxt.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+                    metaTxt.rectTransform.anchorMax = new Vector2(0f, 0.5f);
+                    metaTxt.rectTransform.pivot = new Vector2(0f, 0.5f);
+                    metaTxt.rectTransform.anchoredPosition = new Vector2(78f, -15f);
+
+                    string scoreStr = !string.IsNullOrEmpty(m.score)
+                        ? m.score
+                        : (m.result == "win" ? "1 - 0" : (m.result == "loss" ? "0 - 1" : (m.result == "aborted" ? "Hủy" : "½ - ½")));
+                    Color scoreCol = (m.result == "win") ? ColGoldBorder : ((m.result == "loss") ? new Color(0.95f, 0.4f, 0.4f) : new Color(0.8f, 0.85f, 0.9f));
+                    Text scoreTxt = CreateTextComp(rowObj.transform, scoreStr, 23, FontStyle.Bold, scoreCol, font, Vector2.zero, new Vector2(82f, 34f), TextAnchor.MiddleCenter);
+                    scoreTxt.rectTransform.anchorMin = new Vector2(1f, 0.5f);
+                    scoreTxt.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+                    scoreTxt.rectTransform.pivot = new Vector2(1f, 0.5f);
+                    scoreTxt.rectTransform.anchoredPosition = new Vector2(-150f, 0f);
+
+                    string eloLabel;
+                    Color eloCol;
+                    if (m.is_ai)
                     {
-                        LoadDynamicMatchHistory();
+                        eloLabel = AegisLocalization.T("Tập luyện", "Practice");
+                        eloCol = new Color(0.70f, 0.80f, 0.92f);
                     }
-                });
+                    else
+                    {
+                        string sign = m.elo_change > 0 ? "+" : "";
+                        eloLabel = $"Elo {sign}{m.elo_change}";
+                        eloCol = m.elo_change > 0 ? new Color(0f, 0.90f, 0.45f) : (m.elo_change < 0 ? new Color(1f, 0.35f, 0.35f) : new Color(0.6f, 0.8f, 1f));
+                    }
+                    Text eloTxt = CreateTextComp(rowObj.transform, eloLabel, 15, FontStyle.Bold, eloCol, font, Vector2.zero, new Vector2(84f, 28f), TextAnchor.MiddleCenter);
+                    eloTxt.rectTransform.anchorMin = new Vector2(1f, 0.5f);
+                    eloTxt.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+                    eloTxt.rectTransform.pivot = new Vector2(1f, 0.5f);
+                    eloTxt.rectTransform.anchoredPosition = new Vector2(-64f, 0f);
+
+                    var curM = m;
+                    GameObject revBtn = CreateMenuActionButton(rowObj.transform, "BtnReview", "🔍", Vector2.zero, new Vector2(42f, 38f), ColGlassFill, ColCyanGlow, 18, () =>
+                    {
+                        OpenGameReview(curM);
+                    }, font, ColCyanBorder, 1.2f);
+                    RectTransform revRt = revBtn.GetComponent<RectTransform>();
+                    revRt.anchorMin = new Vector2(1f, 0.5f);
+                    revRt.anchorMax = new Vector2(1f, 0.5f);
+                    revRt.pivot = new Vector2(1f, 0.5f);
+                    revRt.anchoredPosition = new Vector2(-14f, 0f);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[Profile] Error rendering match row {i}: {ex.Message}");
+                }
             }
         }
 

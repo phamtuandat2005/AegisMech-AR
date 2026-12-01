@@ -658,26 +658,26 @@ namespace MechChess.UI
                 var lichess = MechChess.Multiplayer.LichessBridge.Instance;
                 oppName = string.IsNullOrEmpty(lichess.OpponentName) ? "Lichess Opponent" : lichess.OpponentName;
                 oppLevel = $"Elo {lichess.OpponentElo} (Lichess)";
-                oppSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_avatar_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("user_avatar.png");
+                oppSprite = AvatarCatalog.GetRoundSprite("profile_avatar_round.png") ?? AvatarCatalog.GetRoundSprite("user_avatar.png");
             }
             else if (isAegis)
             {
                 var online = MechChess.Multiplayer.OnlineMultiplayerManager.Instance;
                 oppName = string.IsNullOrEmpty(online.OpponentName) ? "Online Rival" : online.OpponentName;
                 oppLevel = $"Elo {online.OpponentElo} (Online)";
-                oppSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_avatar_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("user_avatar.png");
+                oppSprite = AvatarCatalog.GetRoundSprite("profile_avatar_round.png") ?? AvatarCatalog.GetRoundSprite("user_avatar.png");
             }
             else if (isVsAI)
             {
                 oppName = "AI";
                 oppLevel = "Lv. 5";
-                oppSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_vs_ai_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("ai_portrait_full.png");
+                oppSprite = AvatarCatalog.GetRoundSprite("profile_vs_ai_round.png") ?? AvatarCatalog.GetRoundSprite("ai_portrait_full.png");
             }
             else
             {
                 oppName = AegisLocalization.T("Người chơi 2", "Player 2");
                 oppLevel = "PvP Local";
-                oppSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_avatar_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("user_avatar.png");
+                oppSprite = AvatarCatalog.GetRoundSprite("profile_avatar_round.png") ?? AvatarCatalog.GetRoundSprite("user_avatar.png");
             }
 
             if (_playerNameText != null) _playerNameText.text = pName;
@@ -703,7 +703,7 @@ namespace MechChess.UI
             if (_opponentLevelText != null) _opponentLevelText.text = $"Elo {oppElo} ({tag})";
             if (_arOpponentNameText != null) _arOpponentNameText.text = oppName;
             if (_arOpponentLevelText != null) _arOpponentLevelText.text = $"Elo {oppElo} ({tag})";
-            Sprite oppSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_avatar_round.png") ?? ArcaneAssetLoader.LoadArcaneSprite("user_avatar.png");
+            Sprite oppSprite = AvatarCatalog.GetRoundSprite("profile_avatar_round.png") ?? AvatarCatalog.GetRoundSprite("user_avatar.png");
             if (_opponentAvatarImg != null && oppSprite != null) _opponentAvatarImg.sprite = oppSprite;
             if (_arOpponentAvatarImg != null && oppSprite != null) _arOpponentAvatarImg.sprite = oppSprite;
 
@@ -920,12 +920,13 @@ namespace MechChess.UI
             aiafRt.sizeDelta = new Vector2(154f, 154f);
             aiAvFrame.AddComponent<Mask>().showMaskGraphic = true;
 
-            // Inner AI Avatar Image
+            // Inner AI Avatar Image (circular cropped to fit cleanly inside gold rim)
             GameObject aiAvObj = new GameObject("AIAvatarImg");
             aiAvObj.transform.SetParent(aiAvFrame.transform, false);
             _opponentAvatarImg = aiAvObj.AddComponent<Image>();
-            Sprite aiAvSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_vs_ai_round.png");
-            if (aiAvSprite == null) aiAvSprite = ArcaneAssetLoader.LoadArcaneSprite("ai_portrait_full.png");
+            _opponentAvatarImg.preserveAspect = true;
+            Sprite aiAvSprite = AvatarCatalog.GetRoundSprite("profile_vs_ai_round.png");
+            if (aiAvSprite == null) aiAvSprite = AvatarCatalog.GetRoundSprite("ai_portrait_full.png");
             if (aiAvSprite != null)
             {
                 _opponentAvatarImg.sprite = aiAvSprite;
@@ -939,7 +940,7 @@ namespace MechChess.UI
             aiavRt.anchorMax = new Vector2(0.5f, 0.5f);
             aiavRt.pivot = new Vector2(0.5f, 0.5f);
             aiavRt.anchoredPosition = Vector2.zero;
-            aiavRt.sizeDelta = new Vector2(112f, 112f);
+            aiavRt.sizeDelta = new Vector2(114f, 114f);
 
             // AI / Opponent Name & Level (Right-aligned next to avatar)
             _opponentNameText = CreateText(aiProfile.transform, "AIName", "AI", 44, TextAnchor.MiddleRight, Vector2.zero, new Vector2(340f, 52f), new Color(0.96f, 0.94f, 0.88f), defaultFont, true);
@@ -1572,8 +1573,9 @@ namespace MechChess.UI
             GameObject aiAvObj = new GameObject("AIAvatarImg");
             aiAvObj.transform.SetParent(aiAvFrame.transform, false);
             _arOpponentAvatarImg = aiAvObj.AddComponent<Image>();
-            Sprite aiAvSprite = ArcaneAssetLoader.LoadArcaneSprite("profile_vs_ai_round.png");
-            if (aiAvSprite == null) aiAvSprite = ArcaneAssetLoader.LoadArcaneSprite("ai_portrait_full.png");
+            _arOpponentAvatarImg.preserveAspect = true;
+            Sprite aiAvSprite = AvatarCatalog.GetRoundSprite("profile_vs_ai_round.png");
+            if (aiAvSprite == null) aiAvSprite = AvatarCatalog.GetRoundSprite("ai_portrait_full.png");
             if (aiAvSprite != null)
             {
                 _arOpponentAvatarImg.sprite = aiAvSprite;

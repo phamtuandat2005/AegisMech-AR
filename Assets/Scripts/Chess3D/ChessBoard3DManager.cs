@@ -189,12 +189,17 @@ namespace MechChess.Chess3D
 
         private void HandleTouchInput()
         {
-            // Support both touch (Android/iOS) and mouse click (Editor/PC)
+            // MobileTouchInput is the primary input handler for both PC mouse and Mobile touch.
+            // Skip here when MobileTouchInput is active to prevent double-firing HandlePieceClicked
+            // (which caused immediate select + deselect in the same frame).
+            if (MechChess.Mobile.MobileTouchInput.Instance != null && MechChess.Mobile.MobileTouchInput.Instance.isActiveAndEnabled)
+                return;
+
+            // Fallback when MobileTouchInput is not present in the scene
             bool triggered = false;
             Vector2 screenPos = Vector2.zero;
 
 #if ENABLE_INPUT_SYSTEM
-            // New Input System: touch (Android/iOS) first, then mouse (Editor/PC)
             var ts = UnityEngine.InputSystem.Touchscreen.current;
             var mouse = UnityEngine.InputSystem.Mouse.current;
             if (ts != null && ts.primaryTouch.press.wasPressedThisFrame)
@@ -226,22 +231,26 @@ namespace MechChess.Chess3D
 #endif
 
             if (!triggered || Camera.main == null) return;
+            if (UnityEngine.EventSystems.EventSystem.current != null && UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject()) return;
 
             Ray ray = Camera.main.ScreenPointToRay(screenPos);
-            if (Physics.Raycast(ray, out RaycastHit hit, 300f))
+            RaycastHit[] hits = Physics.RaycastAll(ray, 300f);
+            if (hits == null || hits.Length == 0) return;
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+            foreach (var hit in hits)
             {
-                // Check if a piece was tapped
                 ChessPiece3D piece = hit.collider.GetComponentInParent<ChessPiece3D>();
                 if (piece != null)
                 {
                     HandlePieceClicked(piece);
                     return;
                 }
-                // Check if a tile was tapped
                 TileClickReceiver tile = hit.collider.GetComponent<TileClickReceiver>();
                 if (tile != null)
                 {
                     HandleTileClicked(tile.file, tile.rank);
+                    return;
                 }
             }
         }
@@ -2651,6 +2660,9 @@ namespace MechChess.Chess3D
 
         private void OnMouseDown()
         {
+            // Avoid double-firing when MobileTouchInput already handles pointer/touch raycasting
+            if (MechChess.Mobile.MobileTouchInput.Instance != null && MechChess.Mobile.MobileTouchInput.Instance.isActiveAndEnabled)
+                return;
             OnTileClicked?.Invoke(file, rank);
         }
     }

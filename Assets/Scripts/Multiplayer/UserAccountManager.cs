@@ -841,63 +841,57 @@ namespace MechChess.Multiplayer
             }
         }
 
+        private string GetLocalHistoryPrefsKey()
+        {
+            if (!string.IsNullOrEmpty(CurrentUsername))
+                return PrefsKeyLocalMatchHistory + "_" + CurrentUsername.Trim().ToLowerInvariant();
+            return PrefsKeyLocalMatchHistory;
+        }
+
+        private static bool IsSeededPlaceholder(MatchHistoryItem item)
+        {
+            return item == null || string.IsNullOrEmpty(item.id) || item.id.StartsWith("m-init-");
+        }
+
         public List<MatchHistoryItem> GetLocalMatchHistory()
         {
-            string json = PlayerPrefs.GetString(PrefsKeyLocalMatchHistory, "");
+            string key = GetLocalHistoryPrefsKey();
+            string json = PlayerPrefs.GetString(key, "");
+
+            // Migrate real matches from legacy shared key if per-user key is still empty
+            if (string.IsNullOrEmpty(json) && key != PrefsKeyLocalMatchHistory)
+            {
+                json = PlayerPrefs.GetString(PrefsKeyLocalMatchHistory, "");
+            }
+
             if (!string.IsNullOrEmpty(json))
             {
                 try
                 {
                     LocalMatchHistoryWrapper wrapper = JsonUtility.FromJson<LocalMatchHistoryWrapper>(json);
-                    if (wrapper != null && wrapper.matches != null && wrapper.matches.Count > 0)
+                    if (wrapper != null && wrapper.matches != null)
                     {
-                        return wrapper.matches;
+                        var cleaned = wrapper.matches.FindAll(m => m != null && !IsSeededPlaceholder(m));
+                        if (cleaned.Count != wrapper.matches.Count)
+                        {
+                            SaveLocalMatchHistory(cleaned);
+                        }
+                        return cleaned;
                     }
                 }
                 catch { }
             }
 
-            // Always seed realistic initial match entries so the profile history is never blank
-            List<MatchHistoryItem> seeded = new List<MatchHistoryItem>
-            {
-                new MatchHistoryItem
-                {
-                    id = "m-init-1",
-                    match_code = "M-2041",
-                    opponent_name = "Cyber AI (Tập sự)",
-                    is_ai = true,
-                    player_role = "white",
-                    result = "win",
-                    score = "1 - 0",
-                    elo_change = 12,
-                    moves_count = 24,
-                    duration_sec = 245f,
-                    ended_at = DateTime.Now.AddHours(-2).ToString("dd/MM/yyyy HH:mm")
-                },
-                new MatchHistoryItem
-                {
-                    id = "m-init-2",
-                    match_code = "M-1893",
-                    opponent_name = "Kỳ thủ Lichess (Online)",
-                    is_ai = false,
-                    player_role = "black",
-                    result = "draw",
-                    score = "½ - ½",
-                    elo_change = 0,
-                    moves_count = 32,
-                    duration_sec = 380f,
-                    ended_at = DateTime.Now.AddDays(-1).ToString("dd/MM/yyyy HH:mm")
-                }
-            };
-            SaveLocalMatchHistory(seeded);
-            return seeded;
+            return new List<MatchHistoryItem>();
         }
 
         public void AddLocalMatchHistory(MatchHistoryItem item)
         {
+            if (item == null) return;
             var list = GetLocalMatchHistory();
+            list.RemoveAll(m => IsSeededPlaceholder(m));
             list.Insert(0, item);
-            while (list.Count > 30) list.RemoveAt(list.Count - 1);
+            while (list.Count > 50) list.RemoveAt(list.Count - 1);
             SaveLocalMatchHistory(list);
         }
 
@@ -905,9 +899,9 @@ namespace MechChess.Multiplayer
         {
             try
             {
-                LocalMatchHistoryWrapper wrapper = new LocalMatchHistoryWrapper { matches = list };
+                LocalMatchHistoryWrapper wrapper = new LocalMatchHistoryWrapper { matches = list ?? new List<MatchHistoryItem>() };
                 string json = JsonUtility.ToJson(wrapper);
-                PlayerPrefs.SetString(PrefsKeyLocalMatchHistory, json);
+                PlayerPrefs.SetString(GetLocalHistoryPrefsKey(), json);
                 PlayerPrefs.Save();
             }
             catch { }
@@ -916,39 +910,77 @@ namespace MechChess.Multiplayer
         public void MergeMatchHistory(MatchHistoryItem[] remoteMatches)
         {
             if (remoteMatches == null || remoteMatches.Length == 0) return;
-            var list = GetLocalMatchHistory();
-            foreach (var rm in remoteMatches)
+            var existing = GetLocalMatchHistory();
+            existing.RemoveAll(m => IsSeededPlaceholder(m));
+
+            // Keep remote matches (already ordered newest-first by backend) + prepend any unsynced local matches
+            var merged = new List<MatchHistoryItem>();
+
+            foreach (var loc in existing)
             {
-                if (list.Find(x => x.id == rm.id || x.match_code == rm.match_code) == null)
+                bool matchedRemote = false;
+                foreach (var rm in remoteMatches)
                 {
-                    list.Add(rm);
+                    if (rm == null) continue;
+                    bool sameId = (!string.IsNullOrEmpty(loc.id) && loc.id == rm.id)
+                               || (!string.IsNullOrEmpty(loc.match_code) && loc.match_code == rm.match_code);
+                    bool sameSignature = loc.is_ai == rm.is_ai
+                                      && loc.result == rm.result
+                                      && loc.moves_count == rm.moves_count
+                                      && string.Equals(loc.opponent_name, rm.opponent_name, StringComparison.OrdinalIgnoreCase);
+                    if (sameId || sameSignature)
+                    {
+                        matchedRemote = true;
+                        break;
+                    }
+                }
+                if (!matchedRemote)
+                {
+                    merged.Add(loc);
                 }
             }
-            while (list.Count > 30) list.RemoveAt(list.Count - 1);
-            SaveLocalMatchHistory(list);
+
+            foreach (var rm in remoteMatches)
+            {
+                if (rm == null) continue;
+                bool dup = merged.Exists(x =>
+                    (!string.IsNullOrEmpty(x.id) && x.id == rm.id) ||
+                    (!string.IsNullOrEmpty(x.match_code) && x.match_code == rm.match_code));
+                if (!dup)
+                {
+                    merged.Add(rm);
+                }
+            }
+
+            while (merged.Count > 50) merged.RemoveAt(merged.Count - 1);
+            SaveLocalMatchHistory(merged);
         }
 
         /// <summary>
         /// Fetches match history list from Supabase backend with local fallback.
+        /// Passes true to onComplete only when fresh remote data was retrieved and merged.
         /// </summary>
         public void FetchMatchHistory(int limit, Action<bool, MatchHistoryItem[]> onComplete)
         {
             var localMatches = GetLocalMatchHistory();
             if (string.IsNullOrEmpty(CurrentUsername))
             {
-                onComplete?.Invoke(localMatches.Count > 0, localMatches.ToArray());
+                onComplete?.Invoke(false, localMatches.ToArray());
                 return;
             }
             StartCoroutine(FetchMatchHistoryRoutine(CurrentUsername, limit, (success, remoteMatches) =>
             {
-                if (success && remoteMatches != null && remoteMatches.Length > 0)
+                if (success && remoteMatches != null)
                 {
-                    MergeMatchHistory(remoteMatches);
+                    if (remoteMatches.Length > 0)
+                    {
+                        MergeMatchHistory(remoteMatches);
+                    }
                     onComplete?.Invoke(true, GetLocalMatchHistory().ToArray());
                 }
                 else
                 {
-                    onComplete?.Invoke(localMatches.Count > 0, localMatches.ToArray());
+                    onComplete?.Invoke(false, GetLocalMatchHistory().ToArray());
                 }
             }));
         }
@@ -962,7 +994,7 @@ namespace MechChess.Multiplayer
                 {
                     req.SetRequestHeader("Authorization", "Bearer " + AuthToken);
                 }
-                req.timeout = 5;
+                req.timeout = 15;
                 yield return req.SendWebRequest();
 
                 if (req.result == UnityWebRequest.Result.Success)
@@ -1060,7 +1092,7 @@ namespace MechChess.Multiplayer
                 expGain = 0;
             }
             // ONLY ranked Online matches against real humans modify Elo!
-            else if ((isOnlineMatch || !isAi) && !isAi)
+            else if (isOnlineMatch && !isAi)
             {
                 if (Mathf.Abs(eloDiff) <= 100)
                 {
@@ -1237,6 +1269,19 @@ namespace MechChess.Multiplayer
                         MatchRecordResponse res = JsonUtility.FromJson<MatchRecordResponse>(req.downloadHandler.text);
                         if (res != null && res.success)
                         {
+                            // Sync server-assigned match_id into local history so MergeMatchHistory deduplicates cleanly
+                            if (localItem != null && !string.IsNullOrEmpty(res.match_id))
+                            {
+                                var localList = GetLocalMatchHistory();
+                                var found = localList.Find(x => x != null && x.id == localItem.id);
+                                if (found != null)
+                                {
+                                    found.id = res.match_id;
+                                    found.elo_change = res.elo_change;
+                                    SaveLocalMatchHistory(localList);
+                                }
+                                localItem.id = res.match_id;
+                            }
                             CurrentMatchTicket = "";
                             CurrentMatchId = "";
                             CurrentElo = Mathf.Max(CurrentElo, res.new_elo);

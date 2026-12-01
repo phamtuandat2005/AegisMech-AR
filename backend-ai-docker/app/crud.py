@@ -342,7 +342,7 @@ async def get_match_history_list(
             elo_change=r.elo_change,
             moves_count=r.moves_count,
             duration_sec=r.duration_sec,
-            ended_at=r.ended_at.strftime("%d/%m/%Y") if r.ended_at else "",
+            ended_at=r.ended_at.strftime("%d/%m/%Y %H:%M") if r.ended_at else "",
             pgn=r.pgn,
             moves=parsed_moves,
             analysis=parsed_analysis
