@@ -193,7 +193,21 @@ namespace MechChess.Chess3D
             bool triggered = false;
             Vector2 screenPos = Vector2.zero;
 
-#if UNITY_ANDROID || UNITY_IOS
+#if ENABLE_INPUT_SYSTEM
+            // New Input System: touch (Android/iOS) first, then mouse (Editor/PC)
+            var ts = UnityEngine.InputSystem.Touchscreen.current;
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            if (ts != null && ts.primaryTouch.press.wasPressedThisFrame)
+            {
+                triggered = true;
+                screenPos = ts.primaryTouch.position.ReadValue();
+            }
+            else if (mouse != null && mouse.leftButton.wasPressedThisFrame)
+            {
+                triggered = true;
+                screenPos = mouse.position.ReadValue();
+            }
+#elif UNITY_ANDROID || UNITY_IOS
             if (Input.touchCount > 0)
             {
                 Touch t = Input.GetTouch(0);
@@ -367,7 +381,7 @@ namespace MechChess.Chess3D
 
             if (_lightTileMat == null || _darkTileMat == null || _borderMat == null) return;
 
-            if (themeName.Contains("Dung Nham") || themeName.Contains("Magma"))
+            if (ArenaThemes.Resolve(themeName) == ArenaTheme.Magma)
             {
                 // Magma Board: Glowing molten lava + volcanic obsidian
                 SetMatColor(_lightTileMat, new Color(1.0f, 0.45f, 0.10f), 0.2f, 0.7f);
@@ -383,7 +397,7 @@ namespace MechChess.Chess3D
                 if (_borderMat.HasProperty("_EmissionColor"))
                     _borderMat.SetColor("_EmissionColor", new Color(1.2f, 0.2f, 0.05f) * 0.8f);
             }
-            else if (themeName.Contains("Pha Lê") || themeName.Contains("Crystal"))
+            else if (ArenaThemes.Resolve(themeName) == ArenaTheme.Crystal)
             {
                 // Crystal Board: Frost Diamond White & Arcane Sapphire
                 SetMatColor(_lightTileMat, new Color(0.85f, 0.95f, 1.0f), 0.3f, 0.95f);
@@ -401,7 +415,7 @@ namespace MechChess.Chess3D
                 if (_borderMat.HasProperty("_EmissionColor"))
                     _borderMat.SetColor("_EmissionColor", new Color(0.2f, 0.6f, 1.6f) * 1.0f);
             }
-            else if ((themeName.Contains("Classic") || themeName.Contains("Cổ Điển")) && !themeName.Contains("Hoàng Gia"))
+            else if (ArenaThemes.Resolve(themeName) == ArenaTheme.Pantheon)
             {
                 // Classic Board: Polished Carrara Marble & Dark Obsidian Slate
                 SetMatColor(_lightTileMat, new Color(0.95f, 0.95f, 0.98f), 0.1f, 0.90f);

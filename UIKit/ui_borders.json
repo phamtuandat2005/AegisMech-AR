@@ -1,0 +1,380 @@
+{
+ "btn_wood_blank_1": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_blank_3": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_blank_baroque": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_blank_dark_gold": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_pause_blank": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_gothic_gold_blank": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_blank_black_banner": [
+  35,
+  35,
+  35,
+  35
+ ],
+ "btn_wood_blank_2": [
+  37,
+  37,
+  37,
+  37
+ ],
+ "btn_parchment_blank_baroque": [
+  37,
+  37,
+  37,
+  37
+ ],
+ "btn_blank_parchment_gold": [
+  37,
+  37,
+  37,
+  37
+ ],
+ "btn_hex_gold_radiant": [
+  38,
+  38,
+  38,
+  38
+ ],
+ "btn_hex_parchment_stone": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "btn_gold_start": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_mode": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_shop": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_collection": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_quit": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_wood_settings": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_pause_resume": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_pause_settings": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_pause_menu": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_pause_back": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_gothic_gold_next": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_gothic_gold_prev": [
+  42,
+  42,
+  42,
+  42
+ ],
+ "btn_close_x": [
+  44,
+  44,
+  44,
+  44
+ ],
+ "icon_close_cross": [
+  44,
+  44,
+  44,
+  44
+ ],
+ "btn_wood_close": [
+  44,
+  44,
+  44,
+  44
+ ],
+ "frame_parchment_card_mid": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_parchment_card_bot": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_parchment_banner_top": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_parchment_tall": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "panel_parchment_tall": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_parchment_sketch": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "panel_settings_notebook": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_mode_card_royal": [
+  39,
+  39,
+  39,
+  39
+ ],
+ "frame_mode_card_royal_active": [
+  45,
+  45,
+  45,
+  45
+ ],
+ "frame_modal_crowned": [
+  43,
+  43,
+  43,
+  102
+ ],
+ "panel_modal_notice": [
+  43,
+  43,
+  43,
+  102
+ ],
+ "frame_shop_collection_1520": [
+  43,
+  43,
+  43,
+  102
+ ],
+ "frame_modal_royal_large": [
+  43,
+  43,
+  43,
+  102
+ ],
+ "parchment_box_clean": [
+  32,
+  32,
+  32,
+  32
+ ],
+ "dropdown_parchment_box": [
+  32,
+  32,
+  95,
+  32
+ ],
+ "banner_tip_full": [
+  180,
+  39,
+  60,
+  39
+ ],
+ "loading_tip_banner": [
+  180,
+  39,
+  60,
+  39
+ ],
+ "banner_warning_full": [
+  180,
+  39,
+  60,
+  39
+ ],
+ "ribbon_parchment": [
+  160,
+  35,
+  160,
+  30
+ ],
+ "banner_parchment_scroll": [
+  160,
+  35,
+  160,
+  30
+ ],
+ "banner_parchment_title": [
+  110,
+  20,
+  110,
+  20
+ ],
+ "banner_gold_ribbon": [
+  120,
+  30,
+  120,
+  30
+ ],
+ "ribbon_crimson": [
+  40,
+  10,
+  40,
+  10
+ ],
+ "banner_red_ribbon": [
+  36,
+  10,
+  36,
+  10
+ ],
+ "btn_blank_ruby_ribbon": [
+  30,
+  12,
+  30,
+  12
+ ],
+ "btn_blank_parchment_ribbon": [
+  30,
+  12,
+  30,
+  12
+ ],
+ "tab_parchment_gold_active": [
+  56,
+  22,
+  56,
+  20
+ ],
+ "tab_parchment_gold_inactive": [
+  56,
+  22,
+  56,
+  20
+ ],
+ "tab_tutorial_gold_active": [
+  45,
+  14,
+  45,
+  14
+ ],
+ "tab_tutorial_gold_inactive": [
+  45,
+  14,
+  45,
+  14
+ ],
+ "slider_bar_long": [
+  30,
+  8,
+  30,
+  8
+ ],
+ "loading_bar_frame": [
+  55,
+  8,
+  55,
+  8
+ ],
+ "loading_bar_fill": [
+  15,
+  6,
+  15,
+  6
+ ],
+ "scrollbar_track_vertical": [
+  4,
+  10,
+  4,
+  10
+ ],
+ "scrollbar_thumb_vertical": [
+  4,
+  16,
+  4,
+  16
+ ],
+ "row_stat_stripe": [
+  20,
+  6,
+  20,
+  6
+ ]
+}

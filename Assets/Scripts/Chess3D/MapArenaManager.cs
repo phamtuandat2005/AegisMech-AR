@@ -28,7 +28,7 @@ namespace MechChess.Chess3D
 
             // Clean up any existing arena environment
             Transform existing = parent.Find(RootName);
-            if (existing != null) Object.Destroy(existing.gameObject);
+            if (existing != null) { existing.gameObject.SetActive(false); Object.Destroy(existing.gameObject); }
 
             Transform oldSpirit = parent.Find("SpiritBlossom_ArenaEnvironment");
             if (oldSpirit != null) Object.Destroy(oldSpirit.gameObject);
@@ -37,15 +37,24 @@ namespace MechChess.Chess3D
             root.transform.SetParent(parent, false);
             root.transform.localPosition = center;
 
-            if (themeName.Contains("Dung Nham") || themeName.Contains("Magma"))
+            ArenaTheme theme = ArenaThemes.Resolve(themeName);
+
+            // New high-quality arenas (Poly Haven assets). Fall back to the legacy builders if the assets are missing.
+            if (ArenaKit.AssetsAvailable)
+            {
+                ArenaBuilders.Build(theme, root.transform);
+                return root;
+            }
+
+            if (theme == ArenaTheme.Magma)
             {
                 BuildMagmaHellfireArena(root.transform);
             }
-            else if (themeName.Contains("Pha Lê") || themeName.Contains("Crystal"))
+            else if (theme == ArenaTheme.Crystal)
             {
                 BuildGlacialCrystalArena(root.transform);
             }
-            else if ((themeName.Contains("Classic") || themeName.Contains("Cổ Điển")) && !themeName.Contains("Hoàng Gia"))
+            else if (theme == ArenaTheme.Pantheon)
             {
                 BuildClassicalPantheonArena(root.transform);
             }

@@ -598,21 +598,32 @@ namespace MechChess.AR
         private void Update()
         {
             // F10: 2-Finger Pinch Gesture on touchscreen to adjust board scale
-            if (Input.touchCount == 2)
+            var pinchTs = Touchscreen.current;
+            if (pinchTs != null)
             {
-                Touch t0 = Input.GetTouch(0);
-                Touch t1 = Input.GetTouch(1);
-
-                Vector2 prevPos0 = t0.position - t0.deltaPosition;
-                Vector2 prevPos1 = t1.position - t1.deltaPosition;
-
-                float prevDist = (prevPos0 - prevPos1).magnitude;
-                float curDist = (t0.position - t1.position).magnitude;
-                float diff = curDist - prevDist;
-
-                if (Mathf.Abs(diff) > 0.5f)
+                int active = 0;
+                Vector2 pos0 = Vector2.zero, pos1 = Vector2.zero, delta0 = Vector2.zero, delta1 = Vector2.zero;
+                foreach (var tc in pinchTs.touches)
                 {
-                    ScaleBoardDelta(diff * 0.0008f);
+                    if (!tc.press.isPressed) continue;
+                    if (active == 0) { pos0 = tc.position.ReadValue(); delta0 = tc.delta.ReadValue(); }
+                    else if (active == 1) { pos1 = tc.position.ReadValue(); delta1 = tc.delta.ReadValue(); }
+                    active++;
+                }
+
+                if (active == 2)
+                {
+                    Vector2 prevPos0 = pos0 - delta0;
+                    Vector2 prevPos1 = pos1 - delta1;
+
+                    float prevDist = (prevPos0 - prevPos1).magnitude;
+                    float curDist = (pos0 - pos1).magnitude;
+                    float diff = curDist - prevDist;
+
+                    if (Mathf.Abs(diff) > 0.5f)
+                    {
+                        ScaleBoardDelta(diff * 0.0008f);
+                    }
                 }
             }
 

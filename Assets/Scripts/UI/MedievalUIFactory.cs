@@ -31,7 +31,8 @@ namespace MechChess.UI
         {
             if (_medievalFont == null)
             {
-                _medievalFont = Resources.Load<TMP_FontAsset>("Fonts/Cinzel-Bold SDF") ??
+                _medievalFont = AegisFonts.Tmp ??
+                               Resources.Load<TMP_FontAsset>("Fonts/Cinzel-Bold SDF") ??
                                Resources.Load<TMP_FontAsset>("Fonts/LiberationSans SDF") ??
                                TMP_Settings.defaultFontAsset;
             }

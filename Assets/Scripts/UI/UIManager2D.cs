@@ -794,6 +794,7 @@ namespace MechChess.UI
             ppRt.pivot = new Vector2(0f, 1f);
             ppRt.anchoredPosition = new Vector2(28f, -16f);
             ppRt.sizeDelta = new Vector2(520f, 160f);
+            AddHudPlate(playerProfile.transform, false);
 
             // Circular Avatar Frame with Gilded Antique Gold Rim (Enlarged)
             GameObject pAvFrame = new GameObject("PlayerAvatarFrame");
@@ -807,6 +808,7 @@ namespace MechChess.UI
             pafRt.pivot = new Vector2(0f, 0.5f);
             pafRt.anchoredPosition = new Vector2(0f, 0f);
             pafRt.sizeDelta = new Vector2(154f, 154f);
+            pAvFrame.AddComponent<Mask>().showMaskGraphic = true;
 
             // Inner Avatar Image
             GameObject avObj = new GameObject("AvatarImg");
@@ -820,7 +822,7 @@ namespace MechChess.UI
             avRt.anchorMax = new Vector2(0.5f, 0.5f);
             avRt.pivot = new Vector2(0.5f, 0.5f);
             avRt.anchoredPosition = Vector2.zero;
-            avRt.sizeDelta = new Vector2(136f, 136f);
+            avRt.sizeDelta = new Vector2(112f, 112f);
 
             // Player Name & Level (Grand Royal Font Scales)
             string pName = "Player001";
@@ -902,6 +904,7 @@ namespace MechChess.UI
             aipRt.pivot = new Vector2(1f, 1f);
             aipRt.anchoredPosition = new Vector2(-28f, -16f);
             aipRt.sizeDelta = new Vector2(520f, 160f);
+            AddHudPlate(aiProfile.transform, true);
 
             // AI Avatar Frame with Antique Gold Rim
             GameObject aiAvFrame = new GameObject("AIAvatarFrame");
@@ -915,6 +918,7 @@ namespace MechChess.UI
             aiafRt.pivot = new Vector2(1f, 0.5f);
             aiafRt.anchoredPosition = new Vector2(0f, 0f);
             aiafRt.sizeDelta = new Vector2(154f, 154f);
+            aiAvFrame.AddComponent<Mask>().showMaskGraphic = true;
 
             // Inner AI Avatar Image
             GameObject aiAvObj = new GameObject("AIAvatarImg");
@@ -935,7 +939,7 @@ namespace MechChess.UI
             aiavRt.anchorMax = new Vector2(0.5f, 0.5f);
             aiavRt.pivot = new Vector2(0.5f, 0.5f);
             aiavRt.anchoredPosition = Vector2.zero;
-            aiavRt.sizeDelta = new Vector2(136f, 136f);
+            aiavRt.sizeDelta = new Vector2(112f, 112f);
 
             // AI / Opponent Name & Level (Right-aligned next to avatar)
             _opponentNameText = CreateText(aiProfile.transform, "AIName", "AI", 44, TextAnchor.MiddleRight, Vector2.zero, new Vector2(340f, 52f), new Color(0.96f, 0.94f, 0.88f), defaultFont, true);
@@ -965,31 +969,32 @@ namespace MechChess.UI
             ltRt.anchorMin = new Vector2(0f, 0.5f);
             ltRt.anchorMax = new Vector2(0f, 0.5f);
             ltRt.pivot = new Vector2(0f, 0.5f);
-            ltRt.anchoredPosition = new Vector2(36f, 10f);
-            ltRt.sizeDelta = new Vector2(130f, 680f);
+            ltRt.anchoredPosition = new Vector2(36f, -30f);
+            ltRt.sizeDelta = new Vector2(128f, 730f);
 
             // Sleek frosted glass dock backdrop
             Image dockBg = leftToolbar.AddComponent<Image>();
-            dockBg.sprite = ProceduralUISpriteGenerator.GetCyberSprite(CyberButtonColor.PanelFrame, 68, 500, 14f, 1.8f);
-            dockBg.color = new Color(0.04f, 0.08f, 0.14f, 0.92f);
+            Sprite dockSpr = MedievalUIAssetLoader.GetSprite("hud_dock_panel");
+            dockBg.sprite = dockSpr ?? ProceduralUISpriteGenerator.GetCyberSprite(CyberButtonColor.PanelFrame, 68, 500, 14f, 1.8f);
+            dockBg.color = dockSpr != null ? Color.white : new Color(0.04f, 0.08f, 0.14f, 0.92f);
             dockBg.type = Image.Type.Sliced;
 
             // 7 Compact self-contained buttons with 68f pitch (zero overlap!)
             // 1. Tạm dừng (Pause)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnPause", MedievalUIAssetLoader.GetIcon(MedievalIcon.Pause) ?? ArcaneAssetLoader.GetPauseIconSprite(64), AegisLocalization.T("Tạm dừng", "Pause"), new Vector2(0f, 260f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnPause", MedievalUIAssetLoader.GetSprite("hud_icon_pause") ?? ArcaneAssetLoader.GetPauseIconSprite(64), AegisLocalization.T("Tạm dừng", "Pause"), new Vector2(0f, 292f), () =>
             {
                 if (MainMenu2D.Instance != null) MainMenu2D.Instance.ShowPauseModal();
                 else ToggleTacticalDrawer();
             }, defaultFont);
 
             // 2. Gợi ý (Hint / AI Advice)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnHint", MedievalUIAssetLoader.GetIcon(MedievalIcon.Hint) ?? ArcaneAssetLoader.GetHintIconSprite(64), AegisLocalization.T("Gợi ý", "Hint"), new Vector2(0f, 130f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnHint", MedievalUIAssetLoader.GetSprite("hud_icon_hint") ?? ArcaneAssetLoader.GetHintIconSprite(64), AegisLocalization.T("Gợi ý", "Hint"), new Vector2(0f, 195f), () =>
             {
                 OnTriggerAIClicked?.Invoke();
             }, defaultFont);
 
             // 3. Góc nhìn Camera (Camera perspective toggle)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnCamera", ArcaneAssetLoader.GetCameraIconSprite(64), AegisLocalization.T("Góc Cam", "Camera"), new Vector2(0f, 68f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnCamera", MedievalUIAssetLoader.GetSprite("hud_icon_camera") ?? ArcaneAssetLoader.GetCameraIconSprite(64), AegisLocalization.T("Góc Cam", "Camera"), new Vector2(0f, 97f), () =>
             {
                 if (MechChess.Mobile.MobileTouchInput.Instance != null)
                 {
@@ -999,7 +1004,7 @@ namespace MechChess.UI
             }, defaultFont);
 
             // 4. Biểu cảm (In-Game Emotes)
-            Sprite emoteIcon = Resources.Load<Sprite>("Textures/Emotes/emote_laugh");
+            Sprite emoteIcon = MedievalUIAssetLoader.GetSprite("hud_icon_emote") ?? Resources.Load<Sprite>("Textures/Emotes/emote_laugh");
             CreateArcaneToolbarButton(leftToolbar.transform, "BtnEmotes", emoteIcon, AegisLocalization.T("Biểu cảm", "Emote"), new Vector2(0f, 0f), () =>
             {
                 if (InGameEmoteManager.Instance != null)
@@ -1009,7 +1014,7 @@ namespace MechChess.UI
             }, defaultFont);
 
             // 5. Hủy nước đi (Undo Move)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnUndo", ArcaneAssetLoader.GetUndoIconSprite(64), AegisLocalization.T("Hủy nước đi", "Undo"), new Vector2(0f, -68f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnUndo", MedievalUIAssetLoader.GetSprite("hud_icon_undo") ?? ArcaneAssetLoader.GetUndoIconSprite(64), AegisLocalization.T("Hủy nước đi", "Undo"), new Vector2(0f, -97f), () =>
             {
                 if (isRankedMode)
                 {
@@ -1021,13 +1026,13 @@ namespace MechChess.UI
             }, defaultFont);
 
             // 6. Chọn Nhạc / Jukebox (Music Selector)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnMusic", ArcaneAssetLoader.GetMusicNoteIconSprite(64), AegisLocalization.T("Nhạc", "Music"), new Vector2(0f, -136f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnMusic", MedievalUIAssetLoader.GetSprite("hud_icon_music") ?? ArcaneAssetLoader.GetMusicNoteIconSprite(64), AegisLocalization.T("Nhạc", "Music"), new Vector2(0f, -195f), () =>
             {
                 InGameMusicSelectorUI.ToggleSelector(_standardHudRoot.transform);
             }, defaultFont);
 
             // 7. Thiết lập (Settings Modal)
-            CreateArcaneToolbarButton(leftToolbar.transform, "BtnSettings", ArcaneAssetLoader.GetSettingsGearIconSprite(64), AegisLocalization.T("Thiết lập", "Settings"), new Vector2(0f, -204f), () =>
+            CreateArcaneToolbarButton(leftToolbar.transform, "BtnSettings", MedievalUIAssetLoader.GetSprite("hud_icon_settings") ?? ArcaneAssetLoader.GetSettingsGearIconSprite(64), AegisLocalization.T("Thiết lập", "Settings"), new Vector2(0f, -292f), () =>
             {
                 if (MainMenu2D.Instance != null) MainMenu2D.Instance.OpenSettingsModal();
             }, defaultFont);
@@ -1036,7 +1041,7 @@ namespace MechChess.UI
             GameObject chevObj = new GameObject("ToolbarChevron");
             chevObj.transform.SetParent(leftToolbar.transform, false);
             RectTransform chevRt = chevObj.AddComponent<RectTransform>();
-            chevRt.anchoredPosition = new Vector2(40f, 0f);
+            chevRt.anchoredPosition = new Vector2(70f, 0f);
             chevRt.sizeDelta = new Vector2(16f, 56f);
             Image chevBg = chevObj.AddComponent<Image>();
             chevBg.sprite = ProceduralUISpriteGenerator.GetCyberSprite(CyberButtonColor.Cyan, 16, 56, 6f, 1.4f);
@@ -1298,7 +1303,7 @@ namespace MechChess.UI
             // =========================================================================
             // 4. BOTTOM-CENTER PIECE STATUS DOCK (Matching Image 2 Screen 8 - Enlarged Grand Royal Scale)
             // =========================================================================
-            GameObject pieceTray = CreatePanel(_standardHudRoot.transform, "PieceTray", Vector2.zero, Vector2.zero, CyberButtonColor.PanelFrame);
+            GameObject pieceTray = CreatePanel(_standardHudRoot.transform, "PieceTray", Vector2.zero, Vector2.zero, CyberButtonColor.Cyan);
             RectTransform ptRt = pieceTray.GetComponent<RectTransform>();
             ptRt.anchorMin = new Vector2(0.5f, 0f);
             ptRt.anchorMax = new Vector2(0.5f, 0f);
@@ -1350,7 +1355,7 @@ namespace MechChess.UI
             GameObject endTurnBtnObj = new GameObject("BtnEndTurn");
             endTurnBtnObj.transform.SetParent(pieceTray.transform, false);
             Image etImg = endTurnBtnObj.AddComponent<Image>();
-            etImg.sprite = MedievalUIAssetLoader.GetSprite("avatar_frame_gold") ?? ArcaneAssetLoader.GetCircleSprite(72, new Color(0.090f, 0.137f, 0.176f, 0.95f), new Color(0.725f, 0.604f, 0.380f), 2.5f);
+            etImg.sprite = MedievalUIAssetLoader.GetSprite("btn_round_chevron_right") ?? ArcaneAssetLoader.GetCircleSprite(72, new Color(0.090f, 0.137f, 0.176f, 0.95f), new Color(0.725f, 0.604f, 0.380f), 2.5f);
             etImg.color = Color.white;
             Button etBtn = endTurnBtnObj.AddComponent<Button>();
             etBtn.onClick.AddListener(ToggleTacticalDrawer);
@@ -1358,7 +1363,7 @@ namespace MechChess.UI
             RectTransform etRt = endTurnBtnObj.GetComponent<RectTransform>();
             etRt.anchoredPosition = new Vector2(370f, 0f);
             etRt.sizeDelta = new Vector2(72f, 72f);
-            Text arrTxt = CreateText(endTurnBtnObj.transform, "Arrow", "➔", 32, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(64f, 64f), new Color(0.92f, 0.80f, 0.45f), defaultFont, true);
+            Text arrTxt = CreateText(endTurnBtnObj.transform, "Arrow", etImg.sprite != null && etImg.sprite.name.Contains("chevron") ? "" : "➔", 32, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(64f, 64f), new Color(0.92f, 0.80f, 0.45f), defaultFont, true);
             arrTxt.gameObject.AddComponent<Shadow>().effectColor = new Color(0f, 0f, 0f, 0.85f);
 
             // In-Game Floating Music Controller Widget (Bottom-Right, zero collision with clocks)
@@ -2016,8 +2021,29 @@ namespace MechChess.UI
             }
         }
 
+        /// Translucent obsidian name plate behind the player / opponent profile (Royal Noir HUD).
+        private void AddHudPlate(Transform parent, bool rightSide)
+        {
+            Sprite spr = MedievalUIAssetLoader.GetSprite("hud_profile_plate");
+            if (spr == null) return;
+            GameObject go = new GameObject("HudPlate");
+            go.transform.SetParent(parent, false);
+            go.transform.SetAsFirstSibling();
+            Image img = go.AddComponent<Image>();
+            img.sprite = spr;
+            img.type = Image.Type.Sliced;
+            img.raycastTarget = false;
+            RectTransform rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(rightSide ? 1f : 0f, 0.5f);
+            rt.anchorMax = rt.anchorMin;
+            rt.pivot = new Vector2(rightSide ? 1f : 0f, 0.5f);
+            rt.anchoredPosition = new Vector2(rightSide ? -100f : 100f, 0f);
+            rt.sizeDelta = new Vector2(400f, 132f);
+        }
+
         public static Font GetDefaultFont()
         {
+            if (AegisFonts.Body != null) return AegisFonts.Body;
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             if (font == null) font = Resources.GetBuiltinResource<Font>("Arial.ttf");
             if (font == null) font = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "Segoe UI", "Tahoma" }, 16);
@@ -2442,12 +2468,13 @@ namespace MechChess.UI
 
             RectTransform rt = btnObj.AddComponent<RectTransform>();
             rt.anchoredPosition = pos;
-            rt.sizeDelta = new Vector2(88f, 88f);
+            rt.sizeDelta = new Vector2(72f, 72f);
 
             Image img = btnObj.AddComponent<Image>();
-            img.sprite = MedievalUIAssetLoader.GetButtonSprite(MedievalButtonStyle.WoodCarved) ?? ProceduralUISpriteGenerator.GetCyberSprite(CyberButtonColor.PanelFrame, 88, 88, 14f, 2f);
+            Sprite slot = MedievalUIAssetLoader.GetSprite("hud_btn_slot");
+            img.sprite = slot ?? MedievalUIAssetLoader.GetButtonSprite(MedievalButtonStyle.WoodCarved) ?? ProceduralUISpriteGenerator.GetCyberSprite(CyberButtonColor.PanelFrame, 88, 88, 14f, 2f);
             img.type = Image.Type.Sliced;
-            img.color = new Color(0.12f, 0.18f, 0.26f, 0.95f);
+            img.color = slot != null ? Color.white : new Color(0.12f, 0.18f, 0.26f, 0.95f);
 
             Button btn = btnObj.AddComponent<Button>();
             btn.targetGraphic = img;
@@ -2473,17 +2500,17 @@ namespace MechChess.UI
                 iconObj.transform.SetParent(btnObj.transform, false);
                 Image iconImg = iconObj.AddComponent<Image>();
                 iconImg.sprite = iconSprite;
-                iconImg.color = new Color(1.0f, 0.90f, 0.62f, 1f);
+                iconImg.color = Color.white;
                 iconImg.preserveAspect = true;
                 iconImg.raycastTarget = false;
 
                 RectTransform iconRt = iconObj.GetComponent<RectTransform>();
                 iconRt.anchoredPosition = Vector2.zero;
-                iconRt.sizeDelta = new Vector2(56f, 56f);
+                iconRt.sizeDelta = new Vector2(40f, 40f);
             }
 
             // Warm Ivory Label text underneath the box (Enlarged & Shadowed)
-            Text lblTxt = CreateText(btnObj.transform, "Label", label, 18, TextAnchor.MiddleCenter, new Vector2(0f, -56f), new Vector2(130f, 26f), new Color(0.96f, 0.91f, 0.83f, 1f), font, true);
+            Text lblTxt = CreateText(btnObj.transform, "Label", label, 15, TextAnchor.MiddleCenter, new Vector2(0f, -48f), new Vector2(124f, 22f), new Color(0.96f, 0.91f, 0.83f, 1f), font, true);
             Shadow lblSh = lblTxt.gameObject.AddComponent<Shadow>();
             lblSh.effectColor = new Color(0f, 0f, 0f, 0.85f);
             lblSh.effectDistance = new Vector2(1f, -1f);

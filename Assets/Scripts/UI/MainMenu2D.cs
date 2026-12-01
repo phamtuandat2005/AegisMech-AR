@@ -1658,12 +1658,13 @@ namespace MechChess.UI
             if (avSp != null) avImg.sprite = avSp;
             avImg.preserveAspect = true;
             avImg.raycastTarget = false;
+            AvatarCatalog.Bind(avImg);
             RectTransform avRt = avObj.GetComponent<RectTransform>();
             avRt.anchorMin = new Vector2(0.5f, 0.5f);
             avRt.anchorMax = new Vector2(0.5f, 0.5f);
             avRt.pivot = new Vector2(0.5f, 0.5f);
             avRt.anchoredPosition = Vector2.zero;
-            avRt.sizeDelta = new Vector2(72f, 72f);
+            avRt.sizeDelta = new Vector2(66f, 66f);
 
             // 2. Royal Golden Medallion Frame Overlay
             Image bg = btnObj.AddComponent<Image>();
@@ -5654,7 +5655,7 @@ namespace MechChess.UI
             Image cardBg = cardObj.AddComponent<Image>();
             cardBg.sprite = MedievalUIAssetLoader.GetSprite("frame_shop_collection_1520")
                           ?? MedievalUIAssetLoader.GetFrameSprite(MedievalFrameStyle.ModalCrowned);
-            cardBg.type = Image.Type.Simple;
+            cardBg.type = (cardBg.sprite != null && cardBg.sprite.border.sqrMagnitude > 0f) ? Image.Type.Sliced : Image.Type.Simple;
             cardBg.preserveAspect = false;
             cardBg.color = Color.white;
 
@@ -5665,7 +5666,7 @@ namespace MechChess.UI
             hRt.anchorMin = new Vector2(0.5f, 1f);
             hRt.anchorMax = new Vector2(0.5f, 1f);
             hRt.pivot = new Vector2(0.5f, 1f);
-            hRt.anchoredPosition = new Vector2(54f, -92f);
+            hRt.anchoredPosition = new Vector2(54f, -26f); // sits inside the dark title band of the new frame
             hRt.sizeDelta = new Vector2(1420f, 60f);
 
             // Title: "CỬA HÀNG"
@@ -5677,7 +5678,7 @@ namespace MechChess.UI
             titleTxt.fontSize = 28;
             titleTxt.fontStyle = FontStyle.Bold;
             titleTxt.alignment = TextAnchor.MiddleLeft;
-            titleTxt.color = new Color(0.24f, 0.15f, 0.08f, 1f); // Deep Antique Walnut Scribe Ink
+            titleTxt.color = new Color(1f, 0.86f, 0.52f, 1f); // Antique gold on the obsidian title band
             titleTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
             titleTxt.verticalOverflow = VerticalWrapMode.Overflow;
             MakeTextCrisp(titleTxt);
@@ -5784,7 +5785,7 @@ namespace MechChess.UI
             stRt.anchorMin = new Vector2(0.5f, 1f);
             stRt.anchorMax = new Vector2(0.5f, 1f);
             stRt.pivot = new Vector2(0.5f, 1f);
-            stRt.anchoredPosition = new Vector2(0f, -160f);
+            stRt.anchoredPosition = new Vector2(0f, -120f);
             stRt.sizeDelta = new Vector2(1420f, 76f);
 
             _cachedShopFont = font;
@@ -5846,44 +5847,36 @@ namespace MechChess.UI
                 txtRt.offsetMax = new Vector2(-16f, 0f);
             }
 
-            // Category Horizontal ScrollViews (0: Skins, 1: Boards, 2: Effects)
-            string[] skinNames = { "Knight of Light", "Dark Legion", "Arcane Paladin", "Forest Spirit" };
-            string[] skinTextures = { "skin_knight_light.png", "skin_dark_legion.png", "skin_cyber_future.png", "skin_forest_spirit.png" };
-            string[] frameSprites = { "shop_card_frame_default.png", "shop_card_frame_crimson.png", "shop_card_frame_cyan.png", "shop_card_frame_default.png" };
-            int[] skinPricesGold = { 1000, 1200, 1500, 1500 };
-            int[] skinPricesGems = { 100, 120, 150, 150 };
-
-            _shopCategoryContainers[0] = CreateShopCategoryScrollView(cardObj.transform, "Category_Skins", 0, skinNames, skinTextures, frameSprites, skinPricesGold, skinPricesGems, font);
-
-            string[] boardNames = {
-                AegisLocalization.T("Bàn Cờ Hoàng Gia Cổ Điển", "Royal Antique Board"),
-                AegisLocalization.T("Bàn Cờ Cổ Điển", "Classic Board"),
-                AegisLocalization.T("Bàn Cờ Dung Nham", "Magma Board"),
-                AegisLocalization.T("Bàn Cờ Pha Lê", "Crystal Board")
+            // Category Horizontal ScrollViews (0: Maps / Arenas, 1: Avatars) — the shop only sells maps and avatars.
+            string[] frameSprites4 = { "", "", "", "" };
+            string[] mapNames = {
+                AegisLocalization.T("Thánh Địa Anh Đào", "Sakura Sanctuary"),
+                AegisLocalization.T("Đấu Trường Hy Lạp", "Greek Pantheon"),
+                AegisLocalization.T("Địa Ngục Dung Nham", "Magma Hellfire"),
+                AegisLocalization.T("Cực Quang Pha Lê", "Crystal Aurora")
             };
-            int[] boardPricesGold = { 800, 500, 1200, 1600 };
-            int[] boardPricesGems = { 80, 50, 120, 160 };
+            string[] mapTextures = { "shop_map_sakura.png", "shop_map_pantheon.png", "shop_map_magma.png", "shop_map_crystal.png" };
+            int[] mapPricesGold = { 0, 800, 1200, 1600 };
+            int[] mapPricesGems = { 0, 80, 120, 160 };
+            _shopCategoryContainers[0] = CreateShopCategoryScrollView(cardObj.transform, "Category_Maps", 0, mapNames, mapTextures, frameSprites4, mapPricesGold, mapPricesGems, font);
 
-            _shopCategoryContainers[1] = CreateShopCategoryScrollView(cardObj.transform, "Category_Boards", 1, boardNames, skinTextures, frameSprites, boardPricesGold, boardPricesGems, font);
+            var avs = AvatarCatalog.All;
+            string[] avNames = new string[avs.Length];
+            string[] avTextures = new string[avs.Length];
+            string[] avFrames = new string[avs.Length];
+            int[] avGold = new int[avs.Length];
+            int[] avGems = new int[avs.Length];
+            for (int ai = 0; ai < avs.Length; ai++)
+            {
+                avNames[ai] = avs[ai].Name;
+                avTextures[ai] = avs[ai].file;
+                avFrames[ai] = "";
+                avGold[ai] = avs[ai].price;
+                avGems[ai] = avs[ai].price / 10;
+            }
+            _shopCategoryContainers[1] = CreateShopCategoryScrollView(cardObj.transform, "Category_Avatars", 1, avNames, avTextures, avFrames, avGold, avGems, font);
             _shopCategoryContainers[1].SetActive(false);
-
-            string[] effectNames = {
-                AegisLocalization.T("Sấm Sét Arcane", "Arcane Lightning"),
-                AegisLocalization.T("Hào Quang Thánh", "Divine Aura"),
-                AegisLocalization.T("Lửa Hỏa Ngục", "Hellfire Blaze"),
-                AegisLocalization.T("Bụi Sao Vũ Trụ", "Cosmic Stardust")
-            };
-            int[] effectPricesGold = { 600, 900, 1100, 1400 };
-            int[] effectPricesGems = { 60, 90, 110, 140 };
-            string[] effectTextures = {
-                skinTextures[2],
-                skinTextures[3],
-                skinTextures[0],
-                skinTextures[1]
-            };
-
-            _shopCategoryContainers[2] = CreateShopCategoryScrollView(cardObj.transform, "Category_Effects", 2, effectNames, effectTextures, frameSprites, effectPricesGold, effectPricesGems, font);
-            _shopCategoryContainers[2].SetActive(false);
+            _shopCategoryContainers[2] = null;
 
             // Navigation Left Chevron [ ◀ ] - Large Ornate Bronze/Gold Disc
             _shopChevronLeft = new GameObject("ShopChevronLeft");
@@ -6008,8 +6001,11 @@ namespace MechChess.UI
             _shopScrollCoroutine = null;
         }
 
+        private int _shopBuildCategory;
+
         private GameObject CreateShopCategoryScrollView(Transform parent, string name, int categoryIndex, string[] itemNames, string[] itemTextures, string[] frameSprites, int[] pricesGold, int[] pricesGems, Font font)
         {
+            _shopBuildCategory = categoryIndex;
             GameObject scrollObj = new GameObject(name);
             scrollObj.transform.SetParent(parent, false);
             RectTransform svRt = scrollObj.AddComponent<RectTransform>();
@@ -6065,7 +6061,30 @@ namespace MechChess.UI
         private void CreateShopSkinCard(Transform parent, string name, string textureName, string frameSpriteName, int priceGold, int priceGems, Vector2 pos, Font font)
         {
             string cleanId = "item_" + System.Text.RegularExpressions.Regex.Replace(name.ToLower(), @"[^a-z0-9]", "_");
-            bool isOwned = AegisMech.UI.AegisPrefs.Owns(cleanId) || priceGold <= 0 || name == "Knight of Light" || name == "Royal Antique Board" || name == "Arcane Lightning";
+            int shopCat = _shopBuildCategory;
+            AvatarCatalog.Entry avEntry = shopCat == 1 ? AvatarCatalog.Find(textureName) : null;
+            if (avEntry != null) cleanId = avEntry.id;
+            bool isOwned = AegisMech.UI.AegisPrefs.Owns(cleanId) || priceGold <= 0 || name == "Knight of Light" || name == "Royal Antique Board" || name == "Arcane Lightning"
+                           || (avEntry != null && AvatarCatalog.IsOwned(avEntry));
+            System.Action equipItem = () =>
+            {
+                if (shopCat == 0)
+                {
+                    PlayerPrefs.SetString(PrefsEquippedBoard, name);
+                    PlayerPrefs.Save();
+                    if (MechChess.Chess3D.ChessBoard3DManager.Instance != null) MechChess.Chess3D.ChessBoard3DManager.Instance.ApplyBoardTheme(name);
+                }
+                else if (shopCat == 1 && avEntry != null)
+                {
+                    AegisMech.UI.AegisPrefs.Own(avEntry.id);
+                    AvatarCatalog.Equip(avEntry);
+                }
+                else
+                {
+                    PlayerPrefs.SetString(PrefsEquippedSkin, name);
+                    PlayerPrefs.Save();
+                }
+            };
             string currentEquipped = PlayerPrefs.GetString(PrefsEquippedSkin, "Knight of Light");
             bool isEquipped = (currentEquipped == name || (string.IsNullOrEmpty(currentEquipped) && priceGold <= 0));
 
@@ -6101,7 +6120,20 @@ namespace MechChess.UI
             if (s != null)
             {
                 img.sprite = s;
-                img.preserveAspect = false;
+                img.preserveAspect = (shopCat == 1);
+                if (shopCat == 1)
+                {
+                    // dark velvet backing behind portrait avatars
+                    GameObject back = new GameObject("ArtBacking");
+                    back.transform.SetParent(card.transform, false);
+                    Image bk = back.AddComponent<Image>();
+                    bk.color = new Color(0.06f, 0.07f, 0.10f, 1f);
+                    bk.raycastTarget = false;
+                    RectTransform bkRt = back.GetComponent<RectTransform>();
+                    bkRt.anchorMin = new Vector2(0.5f, 1f); bkRt.anchorMax = new Vector2(0.5f, 1f); bkRt.pivot = new Vector2(0.5f, 1f);
+                    bkRt.anchoredPosition = new Vector2(0f, -14f); bkRt.sizeDelta = new Vector2(398f, 308f);
+                    back.transform.SetSiblingIndex(imgObj.transform.GetSiblingIndex());
+                }
             }
             else
             {
@@ -6167,8 +6199,7 @@ namespace MechChess.UI
             Button ownedBtn = ownedBtnObj.AddComponent<Button>();
             ownedBtn.onClick.AddListener(() =>
             {
-                PlayerPrefs.SetString(PrefsEquippedSkin, name);
-                PlayerPrefs.Save();
+                equipItem();
                 ShowToast(AegisLocalization.T($"Đã trang bị '{name}'!", $"Equipped '{name}'!"), ToastType.Success);
             });
             ownedBtnObj.AddComponent<MenuButtonEffect>();
@@ -6271,6 +6302,7 @@ namespace MechChess.UI
                     buyGoldObj.SetActive(false);
                     buyGemObj.SetActive(false);
                     UpdateUserProfileUI();
+                    equipItem();
                     ShowToast(AegisLocalization.T($"Mua thành công: '{name}' bằng {priceGold:N0} Vàng!", $"Successfully purchased: '{name}' for {priceGold:N0} Gold!"), ToastType.Success);
                 }
             });
@@ -6295,10 +6327,7 @@ namespace MechChess.UI
                     buyGemObj.SetActive(false);
                     UpdateUserProfileUI();
                     ShowToast(AegisLocalization.T($"Mua thành công: '{name}' bằng {priceGems:N0} Kim Cương!", $"Successfully purchased: '{name}' for {priceGems:N0} Gems!"), ToastType.Success);
-                    if (_selectedShopTab == 0 && MechChess.Chess3D.ChessBoard3DManager.Instance != null)
-                        MechChess.Chess3D.ChessBoard3DManager.Instance.ApplySkinTheme(name);
-                    else if (_selectedShopTab == 1 && MechChess.Chess3D.ChessBoard3DManager.Instance != null)
-                        MechChess.Chess3D.ChessBoard3DManager.Instance.ApplyBoardTheme(name);
+                    equipItem();
                 }
             });
         }
@@ -6857,7 +6886,7 @@ namespace MechChess.UI
             Image cardBg = cardObj.AddComponent<Image>();
             cardBg.sprite = MedievalUIAssetLoader.GetSprite("frame_shop_collection_1520")
                           ?? MedievalUIAssetLoader.GetFrameSprite(MedievalFrameStyle.ModalCrowned);
-            cardBg.type = Image.Type.Simple;
+            cardBg.type = (cardBg.sprite != null && cardBg.sprite.border.sqrMagnitude > 0f) ? Image.Type.Sliced : Image.Type.Simple;
             cardBg.preserveAspect = false;
             cardBg.color = Color.white;
 
@@ -12606,6 +12635,7 @@ namespace MechChess.UI
 
         private static Font GetDefaultFont()
         {
+            if (AegisFonts.Body != null) return AegisFonts.Body;
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             if (font == null) font = Resources.GetBuiltinResource<Font>("Arial.ttf");
             if (font == null) font = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "Segoe UI", "Tahoma" }, 16);
