@@ -28,7 +28,7 @@ public class UIKitImportRules : AssetPostprocessor
 
     void OnPreprocessTexture()
     {
-        if (assetPath.Contains("/Textures/ArcaneUI/") && assetPath.Contains("shop_map_") || assetPath.EndsWith("commander_portrait.png") || assetPath.EndsWith("victory_knight.png") || assetPath.EndsWith("profile_vs_ai_round.png") || assetPath.EndsWith("ArcaneUI/profile_avatar_round.png"))
+        if (assetPath.Contains("/Textures/ArcaneUI/") && assetPath.Contains("shop_map_") || assetPath.EndsWith("commander_portrait.png") || assetPath.EndsWith("victory_knight.png") || assetPath.EndsWith("profile_vs_ai_round.png") || assetPath.EndsWith("ArcaneUI/profile_avatar_round.png") || assetPath.EndsWith("ArcaneUI/mode_card_gesture.png"))
         {
             var ai = (TextureImporter)assetImporter;
             ai.textureType = TextureImporterType.Sprite;

@@ -2993,7 +2993,7 @@ namespace MechChess.UI
             if (mainBg != null)
             {
                 bgImg.sprite = mainBg;
-                bgImg.color = new Color(0.24f, 0.20f, 0.18f, 0.95f);
+                bgImg.color = new Color(0.62f, 0.58f, 0.68f, 1f); // gentle dim: the illustrated backdrop is already dark
             }
             else
             {
@@ -3201,11 +3201,11 @@ namespace MechChess.UI
                 AegisLocalization.T("Chơi cùng bạn bè\ntrên cùng thiết bị", "Play with friends\non the same device"),
                 "mode_card_2p.png", new Vector2(padLeft + 2 * (cardW + cardGap), 0f), () => LaunchGame(GameLaunchMode.LocalPassAndPlay), font);
 
-            // Card 4: AR (Index 3)
-            CreateModeFeatureCard(3, contentObj.transform, "CardAR",
-                AegisLocalization.T("Thực tế ảo AR", "AR Mode"),
-                AegisLocalization.T("Đặt bàn cờ lên mặt bàn thật\nqua camera không gian", "Place board on tabletop\nvia spatial camera tracking"),
-                "mode_card_ar.png", new Vector2(padLeft + 3 * (cardW + cardGap), 0f), () => LaunchGame(GameLaunchMode.AugmentedReality), font);
+            // Card 4: Gesture Run minigame (Index 3) — replaces the AR board mode; earns shop gold
+            CreateModeFeatureCard(3, contentObj.transform, "CardGestureRun",
+                AegisLocalization.T("Săn Vàng", "Gold Rush"),
+                AegisLocalization.T("Điều khiển bằng cử chỉ tay\nkiếm vàng mua map & avatar", "Hand-gesture runner\nearn gold for the shop"),
+                "mode_card_gesture.png", new Vector2(padLeft + 3 * (cardW + cardGap), 0f), MechChess.GestureRun.GestureRunGame.Open, font);
 
             // Card 5: Học cờ & Puzzle (Index 4)
             CreateModeFeatureCard(4, contentObj.transform, "CardLearn",
@@ -4770,7 +4770,7 @@ namespace MechChess.UI
             bgImg.sprite = MedievalUIAssetLoader.GetSprite("medieval_main_menu_bg");
             bgImg.type = Image.Type.Simple;
             bgImg.preserveAspect = false;
-            bgImg.color = new Color(0.12f, 0.10f, 0.08f, 1f);
+            bgImg.color = new Color(0.45f, 0.42f, 0.50f, 1f);
 
             GameObject darkBackdropObj = new GameObject("DarkBackdrop");
             darkBackdropObj.transform.SetParent(_tutorialModal.transform, false);
