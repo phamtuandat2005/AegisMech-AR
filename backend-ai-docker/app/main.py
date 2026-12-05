@@ -506,7 +506,17 @@ def healthcheck():
             "configured": bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET),
             "has_client_id": bool(GOOGLE_CLIENT_ID),
             "has_client_secret": bool(GOOGLE_CLIENT_SECRET)
-        }
+        },
+        "lichess_bridge": bool(os.getenv("LICHESS_TOKEN", "").strip())
+    }
+
+@app.get("/api/lichess/bridge-config")
+def get_lichess_bridge_config():
+    """Provides the server-configured Lichess bridge token to mobile/PC clients without bundling secrets in APK."""
+    token = os.getenv("LICHESS_TOKEN", "").strip()
+    return {
+        "enabled": bool(token and token.startswith("lip_")),
+        "token": token if token.startswith("lip_") else ""
     }
 
 @app.get("/play", response_class=HTMLResponse)

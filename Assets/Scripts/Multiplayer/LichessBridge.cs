@@ -173,6 +173,10 @@ namespace MechChess.Multiplayer
                 {
                     FetchAccountProfile();
                 }
+                else
+                {
+                    StartCoroutine(FetchBridgeTokenFromServerCoroutine());
+                }
             }
             else if (_instance != this)
             {
@@ -193,10 +197,48 @@ namespace MechChess.Multiplayer
                     {
                         SaveTokenInternal(extracted, fetchProfile: false);
                         Debug.Log("[Lichess] Local token synced from .env.local.");
+                        return;
+                    }
+                }
+
+                TextAsset bundled = Resources.Load<TextAsset>("lichess_bridge_key");
+                if (bundled != null)
+                {
+                    string extracted = ExtractLipToken(bundled.text);
+                    if (!string.IsNullOrEmpty(extracted))
+                    {
+                        SaveTokenInternal(extracted, fetchProfile: false);
+                        Debug.Log("[Lichess] Token synced from bundled Resources/lichess_bridge_key.");
                     }
                 }
             }
             catch { }
+        }
+
+        private IEnumerator FetchBridgeTokenFromServerCoroutine()
+        {
+            string host = OnlineMultiplayerManager.GetCurrentServerHost();
+            if (string.IsNullOrEmpty(host)) yield break;
+
+            string scheme = (host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.0.0.1"))
+                ? "http://" : "https://";
+            string url = $"{scheme}{host}/api/lichess/bridge-config";
+
+            using (UnityWebRequest req = UnityWebRequest.Get(url))
+            {
+                req.timeout = 45; // Tolerate Render Free cold start
+                yield return req.SendWebRequest();
+
+                if (req.result == UnityWebRequest.Result.Success && req.downloadHandler != null)
+                {
+                    string token = ExtractStringField(req.downloadHandler.text, "token");
+                    if (!string.IsNullOrEmpty(token) && token.StartsWith("lip_", StringComparison.Ordinal))
+                    {
+                        SaveToken(token);
+                        Debug.Log("[Lichess] Bridge token synced from Render server for mobile/APK matchmaking.");
+                    }
+                }
+            }
         }
 
         private static string ExtractLipToken(string raw)

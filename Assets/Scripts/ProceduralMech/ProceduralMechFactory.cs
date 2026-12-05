@@ -48,6 +48,8 @@ namespace MechChess.ProceduralMech
             if (_cachedShader == null) _cachedShader = Shader.Find("Standard");
             if (_cachedShader == null) _cachedShader = Shader.Find("Mobile/Diffuse");
             if (_cachedShader == null) _cachedShader = Shader.Find("Diffuse");
+            if (_cachedShader == null) _cachedShader = Shader.Find("Sprites/Default");
+            if (_cachedShader == null) _cachedShader = Shader.Find("UI/Default");
             return _cachedShader;
         }
 

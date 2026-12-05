@@ -84,7 +84,7 @@ namespace MechChess.Editor
                 scenes = scenes,
                 locationPathName = apkPath,
                 target = BuildTarget.Android,
-                options = BuildOptions.None
+                options = BuildOptions.CompressWithLz4HC
             };
 
             Debug.Log($"[MechChess Build] Starting Android APK build to: {apkPath}");

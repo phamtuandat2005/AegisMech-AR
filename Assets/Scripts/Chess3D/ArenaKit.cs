@@ -33,8 +33,16 @@ namespace MechChess.Chess3D
         public static bool AssetsAvailable => Resources.Load<Texture2D>(Root + "Textures/marble_01/marble_01_diff_2k") != null;
 
         // ------------------------------------------------------------------ shaders / materials
-        public static Shader Lit => Shader.Find("Universal Render Pipeline/Lit");
-        public static Shader ParticleUnlit => Shader.Find("Universal Render Pipeline/Particles/Unlit");
+        public static Shader Lit => Shader.Find("Universal Render Pipeline/Lit")
+                                 ?? Shader.Find("Standard")
+                                 ?? Shader.Find("Diffuse")
+                                 ?? Shader.Find("Sprites/Default");
+        public static Shader Unlit => Shader.Find("Universal Render Pipeline/Unlit")
+                                   ?? Shader.Find("Unlit/Texture")
+                                   ?? Shader.Find("Sprites/Default");
+        public static Shader ParticleUnlit => Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                                           ?? Shader.Find("Particles/Standard Unlit")
+                                           ?? Shader.Find("Sprites/Default");
 
         static Texture2D Tex(string path)
         {
@@ -243,7 +251,7 @@ namespace MechChess.Chess3D
             }
             else
             {
-                m = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+                m = new Material(Unlit);
                 m.SetTexture("_BaseMap", CloudTexture());
                 m.SetColor("_BaseColor", e.cloudColor);
             }
