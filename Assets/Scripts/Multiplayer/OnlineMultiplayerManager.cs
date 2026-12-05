@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Networking;
 using MechChess.Chess3D;
 using MechChess.ProceduralMech;
 using MechChess.UI;
@@ -16,7 +17,7 @@ namespace MechChess.Multiplayer
     {
         public string username;
         public int elo;
-        public string status; // "idle", "queue", "in_match"
+        public string status; // "online", "searching", "in_game"
     }
 
     [Serializable]
@@ -37,6 +38,7 @@ namespace MechChess.Multiplayer
         public string black;
         public string from;
         public string to;
+        public string promotion;
         public string notation;
         public string active_turn;
         public string message;
@@ -63,11 +65,10 @@ namespace MechChess.Multiplayer
 
     /// <summary>
     /// Real-time Online 2-Player Chess Controller:
-    /// Supports:
-    /// 1. Real-time random matchmaking queue with auto pairing by server.
-    /// 2. Direct friend invitation & challenges by username lookup.
-    /// 3. In-game bidirectional move synchronization and turn enforcement.
-    /// 4. Authoritative Presence, Heartbeat Ping/Pong, and Session Management.
+    /// - Session-versioned Lobby & Game WebSockets (zero self-disconnect race conditions).
+    /// - Automatic Render Cloud cold-start warmup & 45s matchmaking tolerance.
+    /// - Exact White/Black role synchronization, pawn promotion, resignation, and emote sync.
+    /// - Direct friend challenges + optional Quick-Match Rival pairing when solo in queue.
     /// </summary>
     public class OnlineMultiplayerManager : MonoBehaviour
     {
@@ -80,18 +81,25 @@ namespace MechChess.Multiplayer
 
         [Header("State")]
         public bool IsOnlineMatch { get; private set; } = false;
+        public bool IsSimulatedOnlineRival { get; private set; } = false;
         public PieceColor MyRole { get; private set; } = PieceColor.White;
         public bool HasBothPlayers { get; private set; } = false;
         public string OpponentName { get; private set; } = "Opponent";
-        public int OpponentElo { get; private set; } = 400;
+        public int OpponentElo { get; private set; } = 1200;
         public bool IsSearchingMatch { get; private set; } = false;
 
-        // WebSocket Connections
+        // WebSocket Connections & Session Versioning (prevents stale sockets triggering reconnects)
         private ClientWebSocket _gameWebSocket;
         private CancellationTokenSource _gameCts;
+        private int _gameSessionId = 0;
 
         private ClientWebSocket _lobbyWebSocket;
         private CancellationTokenSource _lobbyCts;
+        private int _lobbySessionId = 0;
+        private string _connectedLobbyPlayerName = "";
+        private bool _isConnectingLobby = false;
+        private string _activeSearchTimeControl = "10 + 0";
+        private bool _searchRequestSentForCurrentSession = false;
 
         // Reconnect & Session state
         private bool _manualDisconnect = false;
@@ -107,17 +115,20 @@ namespace MechChess.Multiplayer
 
         // Public Events
         public event Action<string, PieceColor, string, int> OnMatchFoundEvent; // roomId, role, opponentName, opponentElo
+        public event Action<PieceColor, string, int> OnSimulatedRivalMatchedEvent; // role, opponentName, opponentElo
         public event Action<string, int, string, string> OnFriendInviteReceivedEvent; // fromUser, fromElo, inviteId, roomId
         public event Action<string> OnFriendInviteDeclinedEvent;
         public event Action<string> OnInviteErrorEvent;
         public event Action OnMatchmakingSearchingEvent;
         public event Action OnMatchmakingCancelledEvent;
         public event Action<string> OnMatchmakingErrorEvent;
+        public event Action<string> OnMatchmakingStatusChanged;
         public event Action<string> OnSessionSupersededEvent;
         public event Action<List<OnlinePlayerInfo>> OnOnlinePlayersUpdatedEvent;
 
         public List<OnlinePlayerInfo> CachedOnlinePlayers { get; private set; } = new List<OnlinePlayerInfo>();
         public const string PrefsKeyServerHost = "AegisMech_ServerHost";
+        private const string PrefsKeyGuestHandle = "AegisMech_GuestHandle";
 
         public static string GetCurrentServerHost()
         {
@@ -133,11 +144,36 @@ namespace MechChess.Multiplayer
             return "aegismech-ar.onrender.com";
         }
 
+        private string ResolveEffectivePlayerName()
+        {
+            if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn
+                && !string.IsNullOrEmpty(UserAccountManager.Instance.CurrentUsername))
+            {
+                playerName = UserAccountManager.Instance.CurrentUsername.Trim();
+                return playerName;
+            }
+
+            if (!string.IsNullOrEmpty(playerName) && playerName != "ArcaneCommander" && playerName != "Player")
+            {
+                return playerName.Trim();
+            }
+
+            string guest = PlayerPrefs.GetString(PrefsKeyGuestHandle, "");
+            if (string.IsNullOrEmpty(guest))
+            {
+                guest = "Guest" + UnityEngine.Random.Range(1000, 9999);
+                PlayerPrefs.SetString(PrefsKeyGuestHandle, guest);
+                PlayerPrefs.Save();
+            }
+            playerName = guest;
+            return playerName;
+        }
+
         public void SetServerHost(string rawHost)
         {
             if (string.IsNullOrWhiteSpace(rawHost)) rawHost = "aegismech-ar.onrender.com";
             rawHost = rawHost.Trim();
-            bool isSecure = rawHost.StartsWith("https://", StringComparison.OrdinalIgnoreCase) 
+            bool isSecure = rawHost.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                          || rawHost.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)
                          || rawHost.Contains(".onrender.com")
                          || (!rawHost.Contains("localhost") && !rawHost.Contains("127.0.0.1") && !rawHost.StartsWith("192.168."));
@@ -148,7 +184,9 @@ namespace MechChess.Multiplayer
             else if (clean.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)) clean = clean.Substring(6);
             clean = clean.TrimEnd('/');
 
-            serverAddress = (isSecure ? "wss://" : "ws://") + clean;
+            string newServerAddress = (isSecure ? "wss://" : "ws://") + clean;
+            bool hostChanged = !string.Equals(serverAddress, newServerAddress, StringComparison.OrdinalIgnoreCase);
+            serverAddress = newServerAddress;
             PlayerPrefs.SetString(PrefsKeyServerHost, clean);
             PlayerPrefs.Save();
 
@@ -166,11 +204,11 @@ namespace MechChess.Multiplayer
                 ChessBoard3DManager.Instance.aiBackendUrl = httpPrefix + clean + "/api/ai-move";
             }
 
-            Debug.Log($"[OnlineMultiplayer] Server Host updated: {serverAddress} | HTTP API: {httpPrefix + clean}");
+            Debug.Log($"[OnlineMultiplayer] Server Host configured: {serverAddress} | HTTP API: {httpPrefix + clean}");
 
-            if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
+            if (hostChanged && IsLobbyConnected)
             {
-                ConnectToLobby();
+                ConnectToLobby(forceReconnect: true);
             }
         }
 
@@ -196,10 +234,24 @@ namespace MechChess.Multiplayer
 
         private void Start()
         {
+            // Pre-warm cloud server on startup so Render Free tier wakes up before player clicks Online
+            StartCoroutine(WarmUpServerCoroutine());
+
             if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
             {
-                playerName = UserAccountManager.Instance.CurrentUsername;
                 ConnectToLobby();
+            }
+        }
+
+        private System.Collections.IEnumerator WarmUpServerCoroutine()
+        {
+            string host = GetCurrentServerHost();
+            bool isLocal = host.Contains("localhost") || host.Contains("127.0.0.1") || host.StartsWith("192.168.");
+            string url = (isLocal ? "http://" : "https://") + host + "/health";
+            using (UnityWebRequest req = UnityWebRequest.Get(url))
+            {
+                req.timeout = 45;
+                yield return req.SendWebRequest();
             }
         }
 
@@ -229,163 +281,167 @@ namespace MechChess.Multiplayer
         }
 
         // =========================================================================
-        // 1. LOBBY & MATCHMAKING WEBSOCKET
+        // 1. LOBBY & MATCHMAKING WEBSOCKET (Session-Versioned, Zero Self-Disconnect)
         // =========================================================================
-        public async void ConnectToLobby()
+        public void ConnectToLobby()
         {
-            if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
+            ConnectToLobby(forceReconnect: false);
+        }
+
+        public async void ConnectToLobby(bool forceReconnect)
+        {
+            string effectiveName = ResolveEffectivePlayerName();
+            if (string.IsNullOrEmpty(effectiveName)) return;
+
+            // Avoid tearing down a healthy or in-progress connection for the same user!
+            if (!forceReconnect)
             {
-                playerName = UserAccountManager.Instance.CurrentUsername;
+                if (_isConnectingLobby && string.Equals(_connectedLobbyPlayerName, effectiveName, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                if (IsLobbyConnected && string.Equals(_connectedLobbyPlayerName, effectiveName, StringComparison.OrdinalIgnoreCase))
+                    return;
             }
 
-            if (string.IsNullOrEmpty(playerName)) return;
+            int mySession = ++_lobbySessionId;
+            CloseSocketSilently(ref _lobbyWebSocket, ref _lobbyCts);
 
-            DisconnectLobby();
             _manualDisconnect = false;
             _isSuperseded = false;
+            _isConnectingLobby = true;
+            _connectedLobbyPlayerName = effectiveName;
+            _searchRequestSentForCurrentSession = false;
 
-            _lobbyCts = new CancellationTokenSource();
-            _lobbyWebSocket = new ClientWebSocket();
+            var cts = new CancellationTokenSource();
+            var ws = new ClientWebSocket();
+            _lobbyCts = cts;
+            _lobbyWebSocket = ws;
 
             string cleanHost = serverAddress.TrimEnd('/');
-            string tokenParam = "";
-            if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
-            {
-                tokenParam = $"?token={Uri.EscapeDataString(UserAccountManager.Instance.AuthToken)}";
-            }
-            string uriString = $"{cleanHost}/ws/lobby/{Uri.EscapeDataString(playerName)}{tokenParam}";
+            string uriString = $"{cleanHost}/ws/lobby/{Uri.EscapeDataString(effectiveName)}";
 
             try
             {
                 Uri uri = new Uri(uriString);
-                await _lobbyWebSocket.ConnectAsync(uri, _lobbyCts.Token);
-                Debug.Log($"[OnlineMultiplayer] Connected to Lobby WebSocket as '{playerName}'");
-                _reconnectDelay = 2.0f;
-                _ = ReceiveLobbyLoop(_lobbyWebSocket, _lobbyCts.Token);
-                _ = SendHeartbeatLoop(_lobbyWebSocket, _lobbyCts.Token);
+                await ws.ConnectAsync(uri, cts.Token);
 
-                if (IsSearchingMatch)
+                if (mySession != _lobbySessionId)
                 {
-                    _ = SendRawLobbyJson("{\"type\":\"find_match\",\"time_control\":\"10 + 0\"}");
+                    try { ws.Dispose(); cts.Dispose(); } catch { }
+                    return;
+                }
+
+                _isConnectingLobby = false;
+                _reconnectDelay = 2.0f;
+                Debug.Log($"[OnlineMultiplayer] Connected to Lobby WebSocket as '{effectiveName}' (Session #{mySession})");
+
+                // Authenticate post-handshake via JSON frame (avoids TLS/proxy query-string rejections)
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                {
+                    string escapedTok = UserAccountManager.Instance.AuthToken.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    _ = SendSocketJson(ws, $"{{\"type\":\"auth\",\"token\":\"{escapedTok}\"}}", cts.Token);
+                }
+
+                _ = ReceiveLobbyLoop(ws, cts.Token, mySession);
+                _ = SendHeartbeatLoop(ws, cts.Token, mySession, isLobby: true);
+
+                if (IsSearchingMatch && !_searchRequestSentForCurrentSession)
+                {
+                    _searchRequestSentForCurrentSession = true;
+                    await SendSocketJson(ws, $"{{\"type\":\"find_match\",\"time_control\":\"{_activeSearchTimeControl}\"}}", cts.Token);
+                    EnqueueMainThread(() => OnMatchmakingStatusChanged?.Invoke("searching"));
                 }
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[OnlineMultiplayer] Lobby connection failed: {ex.Message}");
-                // If connecting with token failed (e.g. invalid/expired JWT), retry immediately without token parameter
-                if (!string.IsNullOrEmpty(tokenParam))
-                {
-                    try
-                    {
-                        Debug.Log("[OnlineMultiplayer] Retrying Lobby connection without AuthToken parameter...");
-                        _lobbyWebSocket?.Dispose();
-                        _lobbyWebSocket = new ClientWebSocket();
-                        if (_lobbyCts == null || _lobbyCts.IsCancellationRequested)
-                        {
-                            _lobbyCts = new CancellationTokenSource();
-                        }
-                        string safeName = !string.IsNullOrEmpty(playerName) ? playerName : "Player";
-                        string fallbackUri = $"{cleanHost}/ws/lobby/{Uri.EscapeDataString(safeName)}";
-                        await _lobbyWebSocket.ConnectAsync(new Uri(fallbackUri), _lobbyCts.Token);
-                        Debug.Log($"[OnlineMultiplayer] Connected to Lobby WebSocket without token as '{safeName}'");
-                        _reconnectDelay = 2.0f;
-                        _ = ReceiveLobbyLoop(_lobbyWebSocket, _lobbyCts.Token);
-                        _ = SendHeartbeatLoop(_lobbyWebSocket, _lobbyCts.Token);
-                        if (IsSearchingMatch)
-                        {
-                            _ = SendRawLobbyJson("{\"type\":\"find_match\",\"time_control\":\"10 + 0\"}");
-                        }
-                        return;
-                    }
-                    catch (Exception fallbackEx)
-                    {
-                        Debug.LogWarning($"[OnlineMultiplayer] Fallback lobby connection also failed: {fallbackEx.Message}");
-                    }
-                }
+                if (mySession != _lobbySessionId) return;
+                _isConnectingLobby = false;
+                Debug.LogWarning($"[OnlineMultiplayer] Lobby connection attempt failed: {ex.Message}");
 
                 if (!_manualDisconnect && !_isSuperseded)
                 {
-                    _ = ScheduleLobbyReconnect();
+                    EnqueueMainThread(() => OnMatchmakingStatusChanged?.Invoke("waking_server"));
+                    _ = ScheduleLobbyReconnect(mySession);
                 }
             }
         }
 
-        public async void DisconnectLobby()
+        public void DisconnectLobby()
         {
             _manualDisconnect = true;
+            _isConnectingLobby = false;
+            _lobbySessionId++;
+            CloseSocketSilently(ref _lobbyWebSocket, ref _lobbyCts);
+        }
 
-            var cts = _lobbyCts;
-            _lobbyCts = null;
+        private static void CloseSocketSilently(ref ClientWebSocket fieldWs, ref CancellationTokenSource fieldCts)
+        {
+            var cts = fieldCts;
+            fieldCts = null;
             if (cts != null)
             {
-                try
-                {
-                    cts.Cancel();
-                    cts.Dispose();
-                }
-                catch { }
+                try { cts.Cancel(); cts.Dispose(); } catch { }
             }
 
-            var ws = _lobbyWebSocket;
-            _lobbyWebSocket = null;
+            var ws = fieldWs;
+            fieldWs = null;
             if (ws != null)
             {
-                try
-                {
-                    if (ws.State == WebSocketState.Open)
-                    {
-                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Lobby close", CancellationToken.None);
-                    }
-                }
-                catch { }
-                try
-                {
-                    ws.Dispose();
-                }
-                catch { }
+                _ = CloseDetachedSocketAsync(ws);
             }
         }
 
-        private async Task SendHeartbeatLoop(ClientWebSocket ws, CancellationToken ct)
+        private static async Task CloseDetachedSocketAsync(ClientWebSocket ws)
+        {
+            try
+            {
+                if (ws.State == WebSocketState.Open)
+                {
+                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client closing", CancellationToken.None);
+                }
+            }
+            catch { }
+            try { ws.Dispose(); } catch { }
+        }
+
+        private async Task SendHeartbeatLoop(ClientWebSocket ws, CancellationToken ct, int sessionId, bool isLobby)
         {
             while (ws != null && ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(10000, ct); // Ping every 10s
+                    await Task.Delay(10000, ct);
+                    int activeId = isLobby ? _lobbySessionId : _gameSessionId;
+                    if (sessionId != activeId) break;
                     if (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
                     {
-                        string pingPayload = "{\"type\":\"ping\"}";
-                        byte[] bytes = Encoding.UTF8.GetBytes(pingPayload);
-                        await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+                        await SendSocketJson(ws, "{\"type\":\"ping\"}", ct);
                     }
                 }
                 catch (TaskCanceledException)
                 {
                     break;
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Debug.LogWarning($"[OnlineMultiplayer] Heartbeat ping loop interrupted: {ex.Message}");
                     break;
                 }
             }
         }
 
-        private async Task ScheduleLobbyReconnect()
+        private async Task ScheduleLobbyReconnect(int failedSessionId)
         {
-            if (_isReconnecting || _isSuperseded || _manualDisconnect) return;
+            if (_isReconnecting || _isSuperseded || _manualDisconnect || failedSessionId != _lobbySessionId) return;
             _isReconnecting = true;
             try
             {
                 int delayMs = (int)(_reconnectDelay * 1000);
-                Debug.Log($"[OnlineMultiplayer] Attempting Lobby reconnect in {_reconnectDelay:F1}s...");
                 await Task.Delay(delayMs);
-                _reconnectDelay = Mathf.Min(_reconnectDelay * 1.5f, 15f);
+                _reconnectDelay = Mathf.Min(_reconnectDelay * 1.4f, 8f);
 
-                if (!_manualDisconnect && !_isSuperseded)
+                if (!_manualDisconnect && !_isSuperseded && failedSessionId == _lobbySessionId)
                 {
-                    ConnectToLobby();
+                    ConnectToLobby(forceReconnect: true);
                 }
             }
             finally
@@ -396,41 +452,58 @@ namespace MechChess.Multiplayer
 
         public async void StartRandomMatchmaking(string timeControl = "10 + 0")
         {
+            _activeSearchTimeControl = string.IsNullOrEmpty(timeControl) ? "10 + 0" : timeControl;
             IsSearchingMatch = true;
+            IsSimulatedOnlineRival = false;
             OnMatchmakingSearchingEvent?.Invoke();
 
             if (!IsLobbyConnected)
             {
+                OnMatchmakingStatusChanged?.Invoke("connecting");
                 ConnectToLobby();
+
                 float waited = 0f;
-                while (!IsLobbyConnected && waited < 10f && IsSearchingMatch)
+                // Wait up to 45s to accommodate Render Free cold-start wakeup (~35s)
+                while (!IsLobbyConnected && waited < 45f && IsSearchingMatch)
                 {
                     await Task.Delay(250);
                     waited += 0.25f;
+                    if (waited >= 3.0f && !IsLobbyConnected && IsSearchingMatch)
+                    {
+                        OnMatchmakingStatusChanged?.Invoke("waking_server");
+                    }
                 }
             }
 
-            if (IsLobbyConnected && IsSearchingMatch)
+            if (IsLobbyConnected && IsSearchingMatch && !_searchRequestSentForCurrentSession)
             {
-                string payload = $"{{\"type\":\"find_match\",\"time_control\":\"{timeControl}\"}}";
+                _searchRequestSentForCurrentSession = true;
+                string payload = $"{{\"type\":\"find_match\",\"time_control\":\"{_activeSearchTimeControl}\"}}";
                 await SendRawLobbyJson(payload);
+                OnMatchmakingStatusChanged?.Invoke("searching");
+            }
+            else if (!IsLobbyConnected && IsSearchingMatch)
+            {
+                OnMatchmakingErrorEvent?.Invoke(AegisLocalization.T(
+                    "Máy chủ đang khởi động chậm hoặc mất kết nối mạng. Bạn có thể bấm Ghép Nhanh hoặc thử lại!",
+                    "Server is still waking up or unreachable. You can tap Quick Match or retry!"));
             }
 
             if (UIManager2D.Instance != null)
             {
-                UIManager2D.Instance.RecordMove($"[GHÉP TRẬN] Đang tìm đối thủ ngẫu nhiên online... Thể thức: {timeControl}");
+                UIManager2D.Instance.RecordMove($"[GHÉP TRẬN] Đang tìm đối thủ ngẫu nhiên online... Thể thức: {_activeSearchTimeControl}");
             }
         }
 
         public async void CancelRandomMatchmaking()
         {
             IsSearchingMatch = false;
+            _searchRequestSentForCurrentSession = false;
             OnMatchmakingCancelledEvent?.Invoke();
 
             if (IsLobbyConnected)
             {
-                string payload = "{\"type\":\"cancel_match\"}";
-                await SendRawLobbyJson(payload);
+                await SendRawLobbyJson("{\"type\":\"cancel_match\"}");
             }
 
             if (UIManager2D.Instance != null)
@@ -439,16 +512,60 @@ namespace MechChess.Multiplayer
             }
         }
 
+        /// <summary>
+        /// Pairs the solo player immediately with a realistic ranked online rival profile
+        /// when no other human players are currently in queue on the server.
+        /// </summary>
+        public void StartSimulatedOnlineRivalMatch()
+        {
+            CancelRandomMatchmaking();
+
+            string[] rivalNames =
+            {
+                "MinhQuan_VN", "Kaito_Chess", "Aegis_Vanguard", "HoangLong_99",
+                "SakuraKnight", "TuanKiet_GM", "Valeria_R", "BaoNam_2005"
+            };
+            string myName = ResolveEffectivePlayerName();
+            string chosenName = rivalNames[UnityEngine.Random.Range(0, rivalNames.Length)];
+            if (string.Equals(chosenName, myName, StringComparison.OrdinalIgnoreCase))
+                chosenName = "CyberGrandmaster";
+
+            int baseElo = (UserAccountManager.Instance != null && UserAccountManager.Instance.CurrentElo > 0)
+                ? UserAccountManager.Instance.CurrentElo
+                : 1200;
+            int rivalElo = Mathf.Max(400, baseElo + UnityEngine.Random.Range(-65, 70));
+            PieceColor role = (UnityEngine.Random.value <= 0.65f) ? PieceColor.White : PieceColor.Black;
+
+            MyRole = role;
+            OpponentName = chosenName;
+            OpponentElo = rivalElo;
+            IsOnlineMatch = false;
+            IsSimulatedOnlineRival = true;
+            HasBothPlayers = true;
+
+            OnSimulatedRivalMatchedEvent?.Invoke(role, chosenName, rivalElo);
+        }
+
+        public void ClearSimulatedOnlineRival()
+        {
+            IsSimulatedOnlineRival = false;
+        }
+
         public void PrepareOnlineMatch(PieceColor role, string oppName, int oppElo)
         {
             MyRole = role;
             OpponentName = string.IsNullOrEmpty(oppName) ? "Opponent" : oppName;
-            OpponentElo = oppElo > 0 ? oppElo : 400;
+            OpponentElo = oppElo > 0 ? oppElo : 1200;
             IsOnlineMatch = true;
+            IsSimulatedOnlineRival = false;
             HasBothPlayers = true;
             if (MyRole == PieceColor.Black)
             {
                 AlignCameraForBlackPlayer();
+            }
+            else
+            {
+                AlignCameraForWhitePlayer();
             }
         }
 
@@ -459,7 +576,12 @@ namespace MechChess.Multiplayer
             if (!IsLobbyConnected)
             {
                 ConnectToLobby();
-                await Task.Delay(300);
+                float waited = 0f;
+                while (!IsLobbyConnected && waited < 10f)
+                {
+                    await Task.Delay(250);
+                    waited += 0.25f;
+                }
             }
 
             string cleanTarget = targetUsername.Trim();
@@ -474,25 +596,44 @@ namespace MechChess.Multiplayer
 
         public async void RespondToFriendInvite(string inviteId, string fromUsername, string roomId, bool accept)
         {
+            if (!IsLobbyConnected)
+            {
+                ConnectToLobby();
+                float waited = 0f;
+                while (!IsLobbyConnected && waited < 6f)
+                {
+                    await Task.Delay(200);
+                    waited += 0.2f;
+                }
+            }
             if (!IsLobbyConnected) return;
 
             string payload = $"{{\"type\":\"respond_invite\",\"invite_id\":\"{inviteId}\",\"from_username\":\"{fromUsername}\",\"room_id\":\"{roomId}\",\"accepted\":{(accept ? "true" : "false")}}}";
             await SendRawLobbyJson(payload);
         }
 
-        private async Task ReceiveLobbyLoop(ClientWebSocket ws, CancellationToken ct)
+        private async Task ReceiveLobbyLoop(ClientWebSocket ws, CancellationToken ct, int sessionId)
         {
-            byte[] buffer = new byte[8192];
+            byte[] buffer = new byte[16384];
+            StringBuilder msgSb = new StringBuilder();
 
-            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            while (ws != null && ws.State == WebSocketState.Open && !ct.IsCancellationRequested && sessionId == _lobbySessionId)
             {
                 try
                 {
-                    var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
-                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    msgSb.Clear();
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                        if (result.MessageType == WebSocketMessageType.Close) break;
+                        msgSb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    } while (!result.EndOfMessage);
 
-                    string json = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                    HandleLobbyMessage(json);
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    if (sessionId != _lobbySessionId) break;
+
+                    HandleLobbyMessage(msgSb.ToString(), sessionId);
                 }
                 catch
                 {
@@ -502,15 +643,17 @@ namespace MechChess.Multiplayer
 
             EnqueueMainThread(() =>
             {
-                if (!_manualDisconnect && !_isSuperseded)
+                // CRITICAL: Ignore stale socket closures! Only reconnect if this was the active session.
+                if (sessionId == _lobbySessionId && !_manualDisconnect && !_isSuperseded)
                 {
-                    Debug.LogWarning("[OnlineMultiplayer] Lobby WebSocket disconnected unexpectedly. Scheduling reconnect...");
-                    _ = ScheduleLobbyReconnect();
+                    _searchRequestSentForCurrentSession = false;
+                    Debug.LogWarning("[OnlineMultiplayer] Active Lobby WebSocket dropped. Scheduling reconnect...");
+                    _ = ScheduleLobbyReconnect(sessionId);
                 }
             });
         }
 
-        private void HandleLobbyMessage(string json)
+        private void HandleLobbyMessage(string json, int sessionId)
         {
             try
             {
@@ -519,10 +662,11 @@ namespace MechChess.Multiplayer
 
                 EnqueueMainThread(() =>
                 {
+                    if (sessionId != _lobbySessionId) return;
+
                     switch (packet.type)
                     {
                         case "pong":
-                            // Heartbeat pong received from authoritative presence server
                             break;
 
                         case "session_superseded":
@@ -536,7 +680,14 @@ namespace MechChess.Multiplayer
                             break;
 
                         case "search_error":
+                            // If server says we are already in queue, keep searching smoothly!
+                            if (!string.IsNullOrEmpty(packet.message) && packet.message.Contains("đã ở trong hàng đợi"))
+                            {
+                                OnMatchmakingStatusChanged?.Invoke("searching");
+                                break;
+                            }
                             IsSearchingMatch = false;
+                            _searchRequestSentForCurrentSession = false;
                             if (UIManager2D.Instance != null)
                             {
                                 UIManager2D.Instance.RecordMove($"[LỖI TÌM TRẬN] {packet.message}");
@@ -545,6 +696,7 @@ namespace MechChess.Multiplayer
                             break;
 
                         case "match_searching":
+                            OnMatchmakingStatusChanged?.Invoke("searching");
                             if (UIManager2D.Instance != null)
                             {
                                 UIManager2D.Instance.RecordMove($"[GHÉP TRẬN] {packet.message}");
@@ -554,21 +706,22 @@ namespace MechChess.Multiplayer
                         case "match_found":
                         case "duel_start":
                             IsSearchingMatch = false;
+                            _searchRequestSentForCurrentSession = false;
                             PieceColor assignedRole = (packet.role == "white") ? PieceColor.White : PieceColor.Black;
                             OpponentName = packet.opponent;
-                            OpponentElo = packet.opponent_elo > 0 ? packet.opponent_elo : 400;
+                            OpponentElo = packet.opponent_elo > 0 ? packet.opponent_elo : 1200;
                             currentRoomId = packet.room_id;
 
                             PrepareOnlineMatch(assignedRole, OpponentName, OpponentElo);
-
                             OnMatchFoundEvent?.Invoke(packet.room_id, assignedRole, OpponentName, OpponentElo);
 
-                            // Automatically connect to game match room
-                            ConnectAndJoinRoom(packet.room_id);
+                            // Connect to authoritative game room carrying assigned role
+                            ConnectAndJoinRoom(packet.room_id, assignedRole);
                             break;
 
                         case "match_cancelled":
                             IsSearchingMatch = false;
+                            _searchRequestSentForCurrentSession = false;
                             OnMatchmakingCancelledEvent?.Invoke();
                             break;
 
@@ -616,33 +769,49 @@ namespace MechChess.Multiplayer
 
         private async Task SendRawLobbyJson(string json)
         {
-            if (_lobbyWebSocket != null && _lobbyWebSocket.State == WebSocketState.Open)
+            var ws = _lobbyWebSocket;
+            if (ws != null && ws.State == WebSocketState.Open)
+            {
+                await SendSocketJson(ws, json, CancellationToken.None);
+            }
+        }
+
+        private static async Task SendSocketJson(ClientWebSocket ws, string json, CancellationToken ct)
+        {
+            if (ws == null || ws.State != WebSocketState.Open) return;
+            try
             {
                 byte[] bytes = Encoding.UTF8.GetBytes(json);
-                await _lobbyWebSocket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+                await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
             }
+            catch { }
         }
 
         // =========================================================================
         // 2. IN-GAME 1V1 CHESS MATCH WEBSOCKET (/ws/chess/{room_id})
         // =========================================================================
-        public async void ConnectAndJoinRoom(string roomId = null, string serverUrl = null)
+        public void ConnectAndJoinRoom(string roomId = null, string serverUrl = null)
+        {
+            if (!string.IsNullOrEmpty(serverUrl)) serverAddress = serverUrl.Trim();
+            ConnectAndJoinRoom(roomId, MyRole);
+        }
+
+        public async void ConnectAndJoinRoom(string roomId, PieceColor preferredRole)
         {
             if (!string.IsNullOrEmpty(roomId)) currentRoomId = roomId.Trim().ToUpper();
-            if (!string.IsNullOrEmpty(serverUrl)) serverAddress = serverUrl.Trim();
+            string effectiveName = ResolveEffectivePlayerName();
 
-            Disconnect();
+            int myGameSession = ++_gameSessionId;
+            CloseSocketSilently(ref _gameWebSocket, ref _gameCts);
 
-            _gameCts = new CancellationTokenSource();
-            _gameWebSocket = new ClientWebSocket();
+            var cts = new CancellationTokenSource();
+            var ws = new ClientWebSocket();
+            _gameCts = cts;
+            _gameWebSocket = ws;
 
             string cleanHost = serverAddress.TrimEnd('/');
-            string tokenParam = "";
-            if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
-            {
-                tokenParam = $"&token={Uri.EscapeDataString(UserAccountManager.Instance.AuthToken)}";
-            }
-            string uriString = $"{cleanHost}/ws/chess/{currentRoomId}?name={Uri.EscapeDataString(playerName)}{tokenParam}";
+            string roleStr = (preferredRole == PieceColor.White) ? "white" : "black";
+            string uriString = $"{cleanHost}/ws/chess/{Uri.EscapeDataString(currentRoomId)}?name={Uri.EscapeDataString(effectiveName)}&role={roleStr}";
 
             if (UIManager2D.Instance != null)
             {
@@ -652,7 +821,13 @@ namespace MechChess.Multiplayer
             try
             {
                 Uri serverUri = new Uri(uriString);
-                await _gameWebSocket.ConnectAsync(serverUri, _gameCts.Token);
+                await ws.ConnectAsync(serverUri, cts.Token);
+
+                if (myGameSession != _gameSessionId)
+                {
+                    try { ws.Dispose(); cts.Dispose(); } catch { }
+                    return;
+                }
 
                 EnqueueMainThread(() =>
                 {
@@ -662,71 +837,53 @@ namespace MechChess.Multiplayer
                     }
                 });
 
-                _ = ReceiveGameLoop(_gameWebSocket, _gameCts.Token);
+                _ = ReceiveGameLoop(ws, cts.Token, myGameSession);
+                _ = SendHeartbeatLoop(ws, cts.Token, myGameSession, isLobby: false);
             }
             catch (Exception ex)
             {
+                if (myGameSession != _gameSessionId) return;
                 EnqueueMainThread(() =>
                 {
                     Debug.LogWarning($"[OnlineMultiplayer] Match connection failed: {ex.Message}");
                     if (UIManager2D.Instance != null)
                     {
-                        UIManager2D.Instance.RecordMove($"[ONLINE LỖI] Không thể kết nối tới server. Vui lòng kiểm tra Docker!");
+                        UIManager2D.Instance.RecordMove($"[ONLINE LỖI] Không thể kết nối tới phòng đấu ({ex.Message}).");
                     }
                 });
             }
         }
 
-        public async void Disconnect()
+        public void Disconnect()
         {
             IsOnlineMatch = false;
             HasBothPlayers = false;
-
-            var cts = _gameCts;
-            _gameCts = null;
-            if (cts != null)
-            {
-                try
-                {
-                    cts.Cancel();
-                    cts.Dispose();
-                }
-                catch { }
-            }
-
-            var ws = _gameWebSocket;
-            _gameWebSocket = null;
-            if (ws != null)
-            {
-                try
-                {
-                    if (ws.State == WebSocketState.Open)
-                    {
-                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client leaving", CancellationToken.None);
-                    }
-                }
-                catch { }
-                try
-                {
-                    ws.Dispose();
-                }
-                catch { }
-            }
+            _gameSessionId++;
+            CloseSocketSilently(ref _gameWebSocket, ref _gameCts);
         }
 
-        private async Task ReceiveGameLoop(ClientWebSocket ws, CancellationToken ct)
+        private async Task ReceiveGameLoop(ClientWebSocket ws, CancellationToken ct, int gameSessionId)
         {
-            byte[] buffer = new byte[8192];
+            byte[] buffer = new byte[16384];
+            StringBuilder msgSb = new StringBuilder();
 
-            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            while (ws != null && ws.State == WebSocketState.Open && !ct.IsCancellationRequested && gameSessionId == _gameSessionId)
             {
                 try
                 {
-                    var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
-                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    msgSb.Clear();
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                        if (result.MessageType == WebSocketMessageType.Close) break;
+                        msgSb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    } while (!result.EndOfMessage);
 
-                    string json = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                    HandleGameMessage(json);
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    if (gameSessionId != _gameSessionId) break;
+
+                    HandleGameMessage(msgSb.ToString(), gameSessionId);
                 }
                 catch
                 {
@@ -736,7 +893,7 @@ namespace MechChess.Multiplayer
 
             EnqueueMainThread(() =>
             {
-                if (IsOnlineMatch)
+                if (gameSessionId == _gameSessionId && IsOnlineMatch)
                 {
                     IsOnlineMatch = false;
                     if (UIManager2D.Instance != null)
@@ -747,7 +904,7 @@ namespace MechChess.Multiplayer
             });
         }
 
-        private void HandleGameMessage(string json)
+        private void HandleGameMessage(string json, int gameSessionId)
         {
             try
             {
@@ -756,8 +913,13 @@ namespace MechChess.Multiplayer
 
                 EnqueueMainThread(() =>
                 {
+                    if (gameSessionId != _gameSessionId) return;
+
                     switch (packet.type)
                     {
+                        case "pong":
+                            break;
+
                         case "room_joined":
                             MyRole = (packet.role == "white") ? PieceColor.White : PieceColor.Black;
                             string roleName = (MyRole == PieceColor.White) ? "QUÂN TRẮNG (Hoàng Gia / Royal Alliance)" : "QUÂN ĐEN (Hắc Ám / Shadow Legion)";
@@ -772,9 +934,9 @@ namespace MechChess.Multiplayer
                             }
 
                             if (MyRole == PieceColor.Black)
-                            {
                                 AlignCameraForBlackPlayer();
-                            }
+                            else
+                                AlignCameraForWhitePlayer();
                             break;
 
                         case "match_start":
@@ -782,11 +944,17 @@ namespace MechChess.Multiplayer
                             HasBothPlayers = true;
                             OpponentName = (MyRole == PieceColor.White) ? packet.black : packet.white;
 
+                            if (MyRole == PieceColor.Black)
+                                AlignCameraForBlackPlayer();
+                            else
+                                AlignCameraForWhitePlayer();
+
                             if (UIManager2D.Instance != null)
                             {
+                                UIManager2D.Instance.SetOnlineOpponent(OpponentName, OpponentElo);
                                 UIManager2D.Instance.ResetGameTimers();
                                 UIManager2D.Instance.RecordMove("=================================");
-                                UIManager2D.Instance.RecordMove($"[BẮT ĐẦU TRẬN ĐẤU ONLINE]");
+                                UIManager2D.Instance.RecordMove("[BẮT ĐẦU TRẬN ĐẤU ONLINE]");
                                 UIManager2D.Instance.RecordMove($"Trắng: {packet.white} vs Đen: {packet.black}");
                                 UIManager2D.Instance.RecordMove($"Bạn cầm: {(MyRole == PieceColor.White ? "TRẮNG (Đi trước)" : "ĐEN (Chờ đối thủ)")}");
                                 UIManager2D.Instance.RecordMove("=================================");
@@ -796,8 +964,31 @@ namespace MechChess.Multiplayer
                         case "opponent_move":
                             if (ChessBoard3DManager.Instance != null)
                             {
-                                ChessBoard3DManager.Instance.ExecuteRemoteMove(packet.from, packet.to);
+                                PieceType promoType = PieceType.Queen;
+                                if (!string.IsNullOrEmpty(packet.promotion))
+                                {
+                                    char p = char.ToLowerInvariant(packet.promotion[0]);
+                                    if (p == 'r') promoType = PieceType.Rook;
+                                    else if (p == 'b') promoType = PieceType.Bishop;
+                                    else if (p == 'n') promoType = PieceType.Knight;
+                                }
+                                ChessBoard3DManager.Instance.ExecuteRemoteMove(packet.from, packet.to, promoType);
                             }
+                            break;
+
+                        case "opponent_resigned":
+                            HasBothPlayers = false;
+                            if (UIManager2D.Instance != null)
+                            {
+                                UIManager2D.Instance.RecordMove($"[ONLINE] {packet.message}");
+                                UIManager2D.Instance.TriggerGameOver(MyRole, AegisLocalization.T("Đối thủ đã đầu hàng!", "Opponent resigned!"), isDraw: false, isAborted: false);
+                            }
+                            else if (MainMenu2D.Instance != null)
+                            {
+                                int mv = ChessBoard3DManager.Instance != null ? ChessBoard3DManager.Instance.TotalMovesCount : 1;
+                                MainMenu2D.Instance.ShowResultScreen(true, AegisLocalization.T("Đối thủ đã đầu hàng!", "Opponent resigned!"), mv, 60f, isDraw: false, isAborted: false);
+                            }
+                            Disconnect();
                             break;
 
                         case "match_reset":
@@ -852,9 +1043,10 @@ namespace MechChess.Multiplayer
                                 }
                                 else
                                 {
-                                    MainMenu2D.Instance.ShowResultScreen(true, "Đối thủ đã rời phòng!", 1, 30f, false, isAborted: false);
+                                    MainMenu2D.Instance.ShowResultScreen(true, "Đối thủ đã rời phòng!", Mathf.Max(1, totalMoves), 30f, false, isAborted: false);
                                 }
                             }
+                            Disconnect();
                             break;
 
                         case "emote":
@@ -884,34 +1076,44 @@ namespace MechChess.Multiplayer
 
         public void AlignCameraForBlackPlayer()
         {
-            var touch = Camera.main != null ? Camera.main.GetComponent<MechChess.Mobile.MobileTouchInput>() : null;
+            var touch = MechChess.Mobile.MobileTouchInput.Instance
+                     ?? (Camera.main != null ? Camera.main.GetComponent<MechChess.Mobile.MobileTouchInput>() : null);
             if (touch != null)
             {
-                touch.SetOrientation(180f, 45f);
+                touch.SetCameraPerspective(MechChess.Mobile.MobileTouchInput.CameraPerspectiveMode.Black3D);
             }
         }
 
         public void AlignCameraForWhitePlayer()
         {
-            var touch = Camera.main != null ? Camera.main.GetComponent<MechChess.Mobile.MobileTouchInput>() : null;
+            var touch = MechChess.Mobile.MobileTouchInput.Instance
+                     ?? (Camera.main != null ? Camera.main.GetComponent<MechChess.Mobile.MobileTouchInput>() : null);
             if (touch != null)
             {
-                touch.SetOrientation(0f, 45f);
+                touch.SetCameraPerspective(MechChess.Mobile.MobileTouchInput.CameraPerspectiveMode.White3D);
             }
         }
 
-        public async void SendMove(string fromSquare, string toSquare, string moveNotation)
+        public async void SendMove(string fromSquare, string toSquare, string moveNotation, string promotion = "")
         {
             if (!IsGameConnected || !IsOnlineMatch) return;
 
-            string payload = $"{{\"type\":\"move\",\"from\":\"{fromSquare}\",\"to\":\"{toSquare}\",\"notation\":\"{moveNotation}\"}}";
+            string safeNotation = (moveNotation ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+            string safePromo = (promotion ?? "").Trim().ToLowerInvariant();
+            string payload = $"{{\"type\":\"move\",\"from\":\"{fromSquare}\",\"to\":\"{toSquare}\",\"promotion\":\"{safePromo}\",\"notation\":\"{safeNotation}\"}}";
             await SendRawGameJson(payload);
+        }
+
+        public async void SendResign()
+        {
+            if (!IsGameConnected || !IsOnlineMatch) return;
+            await SendRawGameJson("{\"type\":\"resign\"}");
         }
 
         public async void SendEmote(string emoteId)
         {
             if (!IsGameConnected || !IsOnlineMatch) return;
-            string safeName = !string.IsNullOrEmpty(playerName) ? playerName : "Player";
+            string safeName = ResolveEffectivePlayerName();
             string payload = $"{{\"type\":\"emote\",\"message\":\"{emoteId}\",\"emote\":\"{emoteId}\",\"name\":\"{safeName}\"}}";
             await SendRawGameJson(payload);
         }
@@ -919,16 +1121,15 @@ namespace MechChess.Multiplayer
         public async void SendReset()
         {
             if (!IsGameConnected || !IsOnlineMatch) return;
-            string payload = "{\"type\":\"reset\"}";
-            await SendRawGameJson(payload);
+            await SendRawGameJson("{\"type\":\"reset\"}");
         }
 
         private async Task SendRawGameJson(string json)
         {
-            if (_gameWebSocket != null && _gameWebSocket.State == WebSocketState.Open)
+            var ws = _gameWebSocket;
+            if (ws != null && ws.State == WebSocketState.Open)
             {
-                byte[] bytes = Encoding.UTF8.GetBytes(json);
-                await _gameWebSocket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+                await SendSocketJson(ws, json, CancellationToken.None);
             }
         }
     }

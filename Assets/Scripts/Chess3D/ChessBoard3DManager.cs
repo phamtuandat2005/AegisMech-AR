@@ -124,7 +124,9 @@ namespace MechChess.Chess3D
                 {
                     return MechChess.Multiplayer.LichessBridge.Instance.IsPlayerWhite ? PieceColor.White : PieceColor.Black;
                 }
-                if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
+                if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null
+                    && (MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch
+                        || MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsSimulatedOnlineRival))
                 {
                     return MechChess.Multiplayer.OnlineMultiplayerManager.Instance.MyRole;
                 }
@@ -263,20 +265,12 @@ namespace MechChess.Chess3D
             InitializeBoardMaterials();
         }
 
+        private bool _isBoardBuilt = false;
+
         private void Start()
         {
-            BuildProceduralBoard();
-            SpawnAllPieces();
-
-            // Keep the 3D chessboard hidden while the player is on Splash Screen or Main Menu!
-            // The 3D arena will be activated automatically when MainMenu2D.HideMenu() launches a match.
-            if (BoardRootContainer != null)
-            {
-                bool inMatch = (MainMenu2D.Instance != null && MainMenu2D.Instance.IsInGameMatch);
-                BoardRootContainer.gameObject.SetActive(inMatch);
-            }
-
-            // Link UI Manager Callbacks
+            // Defer heavy 3D arena & 32-piece mesh generation until a match actually starts (ResetBoard)
+            // so Frame 1 Splash Screen & Main Menu render instantaneously.
             if (UIManager2D.Instance != null)
             {
                 UIManager2D.Instance.OnResetGameClicked += ResetBoard;
@@ -304,6 +298,20 @@ namespace MechChess.Chess3D
                         ExecuteRemoteMove(fromSq, toSq, promo);
                     }
                 };
+            }
+        }
+
+        public void EnsureBoardBuilt()
+        {
+            if (_isBoardBuilt && _boardRoot != null) return;
+            BuildProceduralBoard();
+            SpawnAllPieces();
+            _isBoardBuilt = true;
+
+            if (BoardRootContainer != null)
+            {
+                bool inMatch = (MainMenu2D.Instance != null && MainMenu2D.Instance.IsInGameMatch);
+                BoardRootContainer.gameObject.SetActive(inMatch);
             }
         }
 
@@ -1297,9 +1305,18 @@ namespace MechChess.Chess3D
             string fromSq = GetAlgebraic(startFile, startRank);
             string toSq = GetAlgebraic(targetFile, targetRank);
             string uciMove = (fromSq + toSq).ToLower();
+            string promoChar = "";
             if (_moveHistoryStack.Count > 0 && _moveHistoryStack.Peek().wasPromotion)
             {
-                uciMove += "q";
+                ChessPiece3D promotedPiece = boardPieces[targetFile, targetRank];
+                promoChar = (promotedPiece != null ? promotedPiece.pieceType : PieceType.Queen) switch
+                {
+                    PieceType.Rook => "r",
+                    PieceType.Bishop => "b",
+                    PieceType.Knight => "n",
+                    _ => "q"
+                };
+                uciMove += promoChar;
             }
 
             string cleanSan = MechChess.Multiplayer.UserAccountManager.FormatCleanMoveNotation(notation, uciMove);
@@ -1317,7 +1334,7 @@ namespace MechChess.Chess3D
                 && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch 
                 && !_isExecutingRemoteMove)
             {
-                MechChess.Multiplayer.OnlineMultiplayerManager.Instance.SendMove(fromSq, toSq, notation);
+                MechChess.Multiplayer.OnlineMultiplayerManager.Instance.SendMove(fromSq, toSq, notation, promoChar);
             }
 
             // Sync with Lichess Opponent over Lichess Board API
@@ -1919,6 +1936,11 @@ namespace MechChess.Chess3D
             {
                 MechChess.Multiplayer.LichessBridge.Instance.ResignMatch();
             }
+            if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
+            {
+                MechChess.Multiplayer.OnlineMultiplayerManager.Instance.SendResign();
+                MechChess.Multiplayer.OnlineMultiplayerManager.Instance.Disconnect();
+            }
 
             if (isGameOver) return;
             isGameOver = true;
@@ -2036,6 +2058,17 @@ namespace MechChess.Chess3D
         // =========================================================================
         public void ResetBoard()
         {
+            StopAllCoroutines();
+            _isAIThinking = false;
+            _isBusyAnimating = false;
+            _animatingPiece = null;
+
+            if (!_isBoardBuilt || _boardRoot == null)
+            {
+                BuildProceduralBoard();
+                _isBoardBuilt = true;
+            }
+
             if (BoardRootContainer != null)
             {
                 BoardRootContainer.localScale = Vector3.one;

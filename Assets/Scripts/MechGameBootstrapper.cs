@@ -58,16 +58,18 @@ namespace MechChess
             GameObject controller = new GameObject("GameController");
             Object.DontDestroyOnLoad(controller);
 
-            // 2. Attach Central Managers
-            controller.AddComponent<MainMenu2D>();
-            controller.AddComponent<ChessBoard3DManager>();
-            controller.AddComponent<UIManager2D>();
+            // 2. Attach Central Managers (timed for startup diagnostics)
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            controller.AddComponent<MainMenu2D>(); long tMenu = sw.ElapsedMilliseconds;
+            controller.AddComponent<ChessBoard3DManager>(); long tBoard = sw.ElapsedMilliseconds - tMenu;
+            controller.AddComponent<UIManager2D>(); long tHud = sw.ElapsedMilliseconds - tMenu - tBoard;
             controller.AddComponent<CombatMinigame2D>();
             controller.AddComponent<HybridARController>();
             controller.AddComponent<AdafruitIOCloudConnector>();
             controller.AddComponent<MechChess.Multiplayer.UserAccountManager>();
             controller.AddComponent<MechChess.Multiplayer.OnlineMultiplayerManager>();
-            controller.AddComponent<MechChess.Multiplayer.LichessBridge>();
+            MechChess.Multiplayer.LichessBridge.EnsureInstance();
+            Debug.Log($"[MechChess Bootstrap Timing] Menu={tMenu}ms | Board={tBoard}ms | HUD={tHud}ms | Total={sw.ElapsedMilliseconds}ms");
 
             // 3. Configure Main Camera and attach Mobile Touch Orbit
             Camera mainCam = Camera.main;

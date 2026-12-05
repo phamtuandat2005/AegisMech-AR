@@ -663,16 +663,29 @@ class ChessRoom:
     def __init__(self, room_id: str):
         self.room_id = room_id
         self.players: Dict[str, PlayerConnection] = {}
+        self.assigned_roles: Dict[str, str] = {}  # lower_username -> "white" | "black"
         self.created_at = time.time()
         self.moves_history: List[str] = []
         self.current_turn: str = "white"
+        self.is_concluded: bool = False
 
     def reset_state(self):
         self.moves_history.clear()
         self.current_turn = "white"
+        self.is_concluded = False
 
     def is_full(self) -> bool:
         return len(self.players) >= 2
+
+    def resolve_role(self, player_name: str, requested_role: Optional[str] = None) -> Optional[str]:
+        lower = (player_name or "").strip().lower()
+        if lower and lower in self.assigned_roles:
+            pre_assigned = self.assigned_roles[lower]
+            if pre_assigned not in self.players:
+                return pre_assigned
+        if requested_role in ("white", "black") and requested_role not in self.players:
+            return requested_role
+        return self.get_available_role()
 
     def get_available_role(self) -> Optional[str]:
         if "white" not in self.players:
@@ -704,11 +717,14 @@ room_manager = RoomManager()
 # Authoritative Matchmaking Pairing & Background Loop
 # ---------------------------------------------------------------------------
 async def execute_match_pairing(p1: PresenceClient, p2: PresenceClient, room_id: str):
-    room_manager.get_or_create_room(room_id)
+    room = room_manager.get_or_create_room(room_id)
     if random.random() > 0.5:
         w, b = p1, p2
     else:
         w, b = p2, p1
+
+    room.assigned_roles[w.username.strip().lower()] = "white"
+    room.assigned_roles[b.username.strip().lower()] = "black"
 
     for role, player, opp in [("white", w, b), ("black", b, w)]:
         try:
@@ -1751,6 +1767,15 @@ async def lobby_ws(websocket: WebSocket, username: str, gmail: Optional[str] = "
                     "status": client.status.value
                 })
 
+            elif msg_type == "auth":
+                # Post-handshake JWT verification (avoids long query strings in WS URL)
+                auth_tok = data.get("token", "")
+                if auth_tok:
+                    try:
+                        decode_access_token(auth_tok)
+                    except Exception as e:
+                        logger.warning(f"[Security WS] Post-handshake token warning for '{display_name}': {e}")
+
             elif msg_type == "find_match":
                 tc = data.get("time_control", "10 + 0")
                 ok, reason = await presence_manager.add_to_queue(display_name, tc)
@@ -1828,6 +1853,10 @@ async def lobby_ws(websocket: WebSocket, username: str, gmail: Optional[str] = "
                         else:
                             w, b = presence_manager.clients[lower_name], from_client
 
+                        duel_room_obj = room_manager.get_or_create_room(duel_room)
+                        duel_room_obj.assigned_roles[w.username.strip().lower()] = "white"
+                        duel_room_obj.assigned_roles[b.username.strip().lower()] = "black"
+
                         await presence_manager.set_player_in_game(w.username, duel_room)
                         await presence_manager.set_player_in_game(b.username, duel_room)
 
@@ -1860,20 +1889,17 @@ async def lobby_ws(websocket: WebSocket, username: str, gmail: Optional[str] = "
         await presence_manager.broadcast_presence()
 
 @app.websocket("/ws/chess/{room_id}")
-async def chess_multiplayer_ws(websocket: WebSocket, room_id: str, name: Optional[str] = "Player", token: Optional[str] = None):
+async def chess_multiplayer_ws(
+    websocket: WebSocket,
+    room_id: str,
+    name: Optional[str] = "Player",
+    role: Optional[str] = None,
+    token: Optional[str] = None
+):
     await websocket.accept()
     room = room_manager.get_or_create_room(room_id)
 
-    role = room.get_available_role()
-    if not role:
-        await websocket.send_json({
-            "type": "error",
-            "message": "Phòng đã đủ 2 người chơi (Full Room)!"
-        })
-        await websocket.close()
-        return
-
-    player_name = name if name and name.strip() else f"Player_{role.upper()}"
+    player_name = name if name and name.strip() else "Player"
     if token:
         try:
             payload = decode_access_token(token)
@@ -1882,6 +1908,19 @@ async def chess_multiplayer_ws(websocket: WebSocket, room_id: str, name: Optiona
                 player_name = token_sub
         except Exception as e:
             logger.warning(f"[Security WS] Game room token warning: {e}")
+
+    resolved_role = room.resolve_role(player_name, (role or "").strip().lower())
+    if not resolved_role:
+        await websocket.send_json({
+            "type": "error",
+            "message": "Phòng đã đủ 2 người chơi (Full Room)!"
+        })
+        await websocket.close()
+        return
+
+    role = resolved_role
+    if player_name == "Player":
+        player_name = f"Player_{role.upper()}"
 
     player_conn = PlayerConnection(websocket, role, player_name)
     room.players[role] = player_conn
@@ -1922,7 +1961,17 @@ async def chess_multiplayer_ws(websocket: WebSocket, room_id: str, name: Optiona
             data = await websocket.receive_json()
             msg_type = data.get("type")
 
-            if msg_type == "move":
+            if msg_type in ("ping", "heartbeat"):
+                await presence_manager.touch_heartbeat(player_name)
+                await websocket.send_json({
+                    "type": "pong",
+                    "server_time": time.time()
+                })
+
+            elif msg_type == "auth":
+                pass
+
+            elif msg_type == "move":
                 # Strict Turn Order Enforcement: prevent move injection / turn hijacking
                 if room.current_turn != role:
                     logger.warning(f"[Security Turn] Out-of-turn move attempt by '{player_name}' ({role}). Current turn: {room.current_turn}")
@@ -1939,11 +1988,43 @@ async def chess_multiplayer_ws(websocket: WebSocket, room_id: str, name: Optiona
                         "type": "opponent_move",
                         "from": data.get("from"),
                         "to": data.get("to"),
+                        "promotion": data.get("promotion", ""),
                         "notation": data.get("notation"),
                         "active_turn": opponent_role
                     })
                 room.moves_history.append(data.get("notation", ""))
                 room.current_turn = opponent_role
+
+            elif msg_type == "resign":
+                room.is_concluded = True
+                opponent_role = "black" if role == "white" else "white"
+                opponent = room.players.get(opponent_role)
+                if opponent:
+                    try:
+                        await opponent.websocket.send_json({
+                            "type": "opponent_resigned",
+                            "role": role,
+                            "name": player_name,
+                            "message": f"Đối thủ '{player_name}' đã đầu hàng!"
+                        })
+                    except Exception:
+                        pass
+
+            elif msg_type in ("emote", "chat_emote"):
+                opponent_role = "black" if role == "white" else "white"
+                opponent = room.players.get(opponent_role)
+                emote_val = data.get("emote") or data.get("message") or ""
+                if opponent and emote_val:
+                    try:
+                        await opponent.websocket.send_json({
+                            "type": "opponent_emote",
+                            "sender": role,
+                            "name": player_name,
+                            "emote": emote_val,
+                            "message": emote_val
+                        })
+                    except Exception:
+                        pass
 
             elif msg_type == "reset":
                 room.reset_state()
@@ -1971,12 +2052,13 @@ async def chess_multiplayer_ws(websocket: WebSocket, room_id: str, name: Optiona
 
     except WebSocketDisconnect:
         logger.info(f"Multiplayer: Player '{player_name}' ({role.upper()}) disconnected from room '{room_id}'")
+        was_concluded = room.is_concluded
         room_manager.remove_player(room_id, role)
         await presence_manager.set_player_finished_game(player_name)
         await presence_manager.broadcast_presence()
-        # Notify remaining opponent
-        opponent_role = "black" if role == "white" else "white"
-        if room_id in room_manager.rooms:
+        # Notify remaining opponent only if match was not already concluded cleanly
+        if not was_concluded and room_id in room_manager.rooms:
+            opponent_role = "black" if role == "white" else "white"
             opponent = room_manager.rooms[room_id].players.get(opponent_role)
             if opponent:
                 try:

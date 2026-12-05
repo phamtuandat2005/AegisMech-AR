@@ -411,6 +411,13 @@ namespace MechChess.UI
             ));
         }
 
+        public void SyncExternalClocks(float whiteSec, float blackSec)
+        {
+            _whiteTimer = Mathf.Max(0f, whiteSec);
+            _blackTimer = Mathf.Max(0f, blackSec);
+            UpdateTimers(_whiteTimer, _blackTimer);
+        }
+
         private void UpdateTimers(float whiteSec, float blackSec)
         {
             string wStr = FormatTime(whiteSec);
@@ -524,6 +531,10 @@ namespace MechChess.UI
             }
 
             AegisLocalization.OnLanguageChanged += RefreshLanguageHUD;
+            if (MechChess.Multiplayer.LichessBridge.Instance != null)
+            {
+                MechChess.Multiplayer.LichessBridge.Instance.OnClocksUpdated += SyncExternalClocks;
+            }
 
             if (_hudCanvasObj == null)
             {
@@ -2068,12 +2079,15 @@ namespace MechChess.UI
             if (!_isTimerRunning || _isMatchAborted || _isGameOver) return;
             if (MainMenu2D.Instance != null && !MainMenu2D.Instance.IsInGameMatch) return;
 
+            bool isLichessAuthoritative = (MechChess.Multiplayer.LichessBridge.Instance != null
+                && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch);
+
             // 1. First Move Rule: If 1st move has not been made, count down the 60s abort timer
             if (_isFirstMoveWaiting)
             {
                 _firstMoveTimer = Mathf.Max(0f, _firstMoveTimer - Time.deltaTime);
 
-                if (_firstMoveTimer <= 0f)
+                if (_firstMoveTimer <= 0f && !isLichessAuthoritative)
                 {
                     AbortMatchFirstMoveTimeout();
                     return;
@@ -2095,11 +2109,11 @@ namespace MechChess.UI
                 }
             }
 
-            // 2. 10-Minute Main Clock for Active Player
+            // 2. Main Clock for Active Player
             if (_activeColor == PieceColor.White)
             {
                 _whiteTimer = Mathf.Max(0f, _whiteTimer - Time.deltaTime);
-                if (_whiteTimer <= 0f)
+                if (_whiteTimer <= 0f && !isLichessAuthoritative)
                 {
                     TriggerTimeoutGameOver(PieceColor.White);
                     return;
@@ -2108,7 +2122,7 @@ namespace MechChess.UI
             else
             {
                 _blackTimer = Mathf.Max(0f, _blackTimer - Time.deltaTime);
-                if (_blackTimer <= 0f)
+                if (_blackTimer <= 0f && !isLichessAuthoritative)
                 {
                     TriggerTimeoutGameOver(PieceColor.Black);
                     return;

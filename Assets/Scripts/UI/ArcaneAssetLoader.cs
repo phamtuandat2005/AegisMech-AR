@@ -17,8 +17,8 @@ namespace MechChess.UI
         private static readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
         private static readonly Dictionary<string, Sprite> _proceduralCache = new Dictionary<string, Sprite>();
 
-        // Scale factor for procedural sprites to ensure sharp rendering on high-DPI screens
-        private const int PROC_SCALE = 4;
+        // Scale factor for procedural sprites (2x supersampling gives crisp antialiasing with 4x less CPU/RAM than 4x)
+        private const int PROC_SCALE = 2;
 
         /// <summary>
         /// Loads an Arcane UI sprite either via Unity Resources or via direct PNG byte fallback.
@@ -109,13 +109,28 @@ namespace MechChess.UI
             string key = $"GlassBox_{width}_{height}_{radius}_{fillColor}_{borderColor}_{borderWidth}";
             if (_proceduralCache.TryGetValue(key, out Sprite s) && s != null) return s;
 
-            // Use supersampling for crisp procedural graphics
-            int sw = width * PROC_SCALE;
-            int sh = height * PROC_SCALE;
+            // 9-slice optimization: a rounded-box 9-slice only needs enough pixels for its 4 corners + a small stretchable center!
+            bool isCircleLike = (radius >= Mathf.Min(width, height) * 0.44f);
+            int effW = width;
+            int effH = height;
+            if (!isCircleLike)
+            {
+                int min9Slice = Mathf.CeilToInt((radius + borderWidth + 8f) * 2f);
+                effW = Mathf.Min(width, Mathf.Max(72, min9Slice));
+                effH = Mathf.Min(height, Mathf.Max(72, min9Slice));
+            }
+            else
+            {
+                effW = Mathf.Min(width, 256);
+                effH = Mathf.Min(height, 256);
+            }
+
+            int sw = effW * PROC_SCALE;
+            int sh = effH * PROC_SCALE;
             float sr = radius * PROC_SCALE;
             float sbw = borderWidth * PROC_SCALE;
 
-            Texture2D tex = new Texture2D(sw, sh, TextureFormat.RGBA32, true);
+            Texture2D tex = new Texture2D(sw, sh, TextureFormat.RGBA32, false);
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.filterMode = FilterMode.Bilinear;
 
@@ -193,7 +208,7 @@ namespace MechChess.UI
             }
 
             tex.SetPixels(colors);
-            tex.Apply(true); // Generate mipmaps for quality
+            tex.Apply(false);
 
             // Calculate 9-slice border in the supersampled texture
             int borderPx = Mathf.Min(sw / 2 - 1, (int)(sr + sbw + 4));
