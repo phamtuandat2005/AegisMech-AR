@@ -246,8 +246,9 @@ class PresenceManager:
         """
         Attempts to pair 2 compatible players:
         - Base ELO range: ±150.
-        - Expands by ±100 ELO every 3 seconds of queue wait time.
-        - After 5 seconds, matches with any available opponent (rapid pairing fallback).
+        - Gradually expands by ±75 ELO every 5 seconds of queue wait time.
+        - Hard-capped at ±400 ELO difference so low-Elo (e.g. 800) and high-Elo (e.g. 2000)
+          players are never mismatched together.
         - Prevents self-matching.
         """
         async with self._lock:
@@ -280,7 +281,7 @@ class PresenceManager:
                     continue
 
                 wait1 = now - p1.queue_time
-                elo_window1 = 150 + int(wait1 / 3.0) * 100
+                elo_window1 = min(400, 150 + int(wait1 / 5.0) * 75)
 
                 for j in range(i + 1, n):
                     p2_key = self.matchmaking_queue[j]
@@ -292,13 +293,12 @@ class PresenceManager:
                         continue
 
                     wait2 = now - p2.queue_time
-                    elo_window2 = 150 + int(wait2 / 3.0) * 100
+                    elo_window2 = min(400, 150 + int(wait2 / 5.0) * 75)
                     max_allowed_diff = max(elo_window1, elo_window2)
 
                     elo_diff = abs(p1.elo - p2.elo)
 
-                    # Either within adaptive ELO window or waited >= 5s (Rapid pairing fallback)
-                    if elo_diff <= max_allowed_diff or wait1 >= 5.0 or wait2 >= 5.0:
+                    if elo_diff <= max_allowed_diff:
                         # Match Found! Atomically remove both from queue
                         if p1_key in self.matchmaking_queue:
                             self.matchmaking_queue.remove(p1_key)

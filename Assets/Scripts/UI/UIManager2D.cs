@@ -513,6 +513,7 @@ namespace MechChess.UI
         public Action OnToggleARClicked;
         public Action OnResetGameClicked;
         public Action OnTriggerAIClicked;
+        public Action OnTriggerHintClicked;
 
         private GameObject _hudCanvasObj;
         private CanvasScaler _hudScaler;
@@ -999,10 +1000,11 @@ namespace MechChess.UI
                 else ToggleTacticalDrawer();
             }, defaultFont);
 
-            // 2. Gợi ý (Hint / AI Advice)
+            // 2. Gợi ý (Hint / Highlight best move without auto-playing)
             CreateArcaneToolbarButton(leftToolbar.transform, "BtnHint", MedievalUIAssetLoader.GetSprite("hud_icon_hint") ?? ArcaneAssetLoader.GetHintIconSprite(64), AegisLocalization.T("Gợi ý", "Hint"), new Vector2(0f, 195f), () =>
             {
-                OnTriggerAIClicked?.Invoke();
+                if (OnTriggerHintClicked != null) OnTriggerHintClicked.Invoke();
+                else OnTriggerAIClicked?.Invoke();
             }, defaultFont);
 
             // 3. Góc nhìn Camera (Camera perspective toggle)

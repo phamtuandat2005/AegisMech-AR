@@ -687,11 +687,13 @@ class ChessRoom:
         self.assigned_roles: Dict[str, str] = {}  # lower_username -> "white" | "black"
         self.created_at = time.time()
         self.moves_history: List[str] = []
+        self.structured_moves: List[Dict[str, str]] = []
         self.current_turn: str = "white"
         self.is_concluded: bool = False
 
     def reset_state(self):
         self.moves_history.clear()
+        self.structured_moves.clear()
         self.current_turn = "white"
         self.is_concluded = False
 
@@ -1974,13 +1976,28 @@ async def chess_multiplayer_ws(
             "room_id": room_id,
             "white": white_player.name if white_player else "Cyber Alliance (White)",
             "black": black_player.name if black_player else "Dark Syndicate (Black)",
-            "active_turn": "white"
+            "active_turn": room.current_turn
         }
         for p in list(room.players.values()):
             try:
                 await p.websocket.send_json(start_payload)
             except Exception:
                 pass
+        # Replay any prior moves in case a player connected slightly later or reconnected
+        if room.structured_moves:
+            for mv in room.structured_moves:
+                if mv.get("by_role") != role:
+                    try:
+                        await websocket.send_json({
+                            "type": "opponent_move",
+                            "from": mv.get("from"),
+                            "to": mv.get("to"),
+                            "promotion": mv.get("promotion", ""),
+                            "notation": mv.get("notation", ""),
+                            "active_turn": room.current_turn
+                        })
+                    except Exception:
+                        pass
         logger.info(f"Multiplayer: Room '{room_id}' match ready: White vs Black")
 
     try:
@@ -2010,17 +2027,25 @@ async def chess_multiplayer_ws(
 
                 opponent_role = "black" if role == "white" else "white"
                 opponent = room.players.get(opponent_role)
+                move_entry = {
+                    "by_role": role,
+                    "from": data.get("from"),
+                    "to": data.get("to"),
+                    "promotion": data.get("promotion", ""),
+                    "notation": data.get("notation", ""),
+                }
+                room.structured_moves.append(move_entry)
+                room.moves_history.append(data.get("notation", ""))
+                room.current_turn = opponent_role
                 if opponent:
                     await opponent.websocket.send_json({
                         "type": "opponent_move",
-                        "from": data.get("from"),
-                        "to": data.get("to"),
-                        "promotion": data.get("promotion", ""),
-                        "notation": data.get("notation"),
+                        "from": move_entry["from"],
+                        "to": move_entry["to"],
+                        "promotion": move_entry["promotion"],
+                        "notation": move_entry["notation"],
                         "active_turn": opponent_role
                     })
-                room.moves_history.append(data.get("notation", ""))
-                room.current_turn = opponent_role
 
             elif msg_type == "resign":
                 room.is_concluded = True

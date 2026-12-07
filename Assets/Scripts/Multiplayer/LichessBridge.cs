@@ -822,10 +822,10 @@ namespace MechChess.Multiplayer
 
         public void SeekHumanMatch(int timeMinutes = 10, int incrementSec = 0, int targetElo = 1500, Action<bool, string> onComplete = null)
         {
-            SeekHumanMatch(timeMinutes, incrementSec, rated: true, onComplete: onComplete);
+            SeekHumanMatch(timeMinutes, incrementSec, rated: true, targetEloOverride: targetElo, onComplete: onComplete);
         }
 
-        public void SeekHumanMatch(int timeMinutes, int incrementSec, bool rated, Action<bool, string> onComplete = null)
+        public void SeekHumanMatch(int timeMinutes, int incrementSec, bool rated, Action<bool, string> onComplete = null, int targetEloOverride = -1)
         {
             if (IsInLichessMatch)
             {
@@ -847,12 +847,18 @@ namespace MechChess.Multiplayer
             int safeInc = Mathf.Max(0, incrementSec);
             ActiveTimeControlLabel = $"{safeMinutes} + {safeInc}";
 
+            int desiredElo = targetEloOverride > 0
+                ? targetEloOverride
+                : (UserAccountManager.Instance != null && UserAccountManager.Instance.CurrentElo > 0
+                    ? UserAccountManager.Instance.CurrentElo
+                    : LinkedElo);
+
             AbortPendingSeekHttp();
             AbortGameStreamHttp();
             IsSeekingMatch = true;
 
             _pollGameCoroutine = StartCoroutine(PollActiveGameRoutine(onComplete));
-            _seekHttpCoroutine = StartCoroutine(SeekMatchRoutine(safeMinutes, safeInc, rated, onComplete));
+            _seekHttpCoroutine = StartCoroutine(SeekMatchRoutine(safeMinutes, safeInc, rated, desiredElo, onComplete));
         }
 
         /// <summary>
@@ -1041,7 +1047,7 @@ namespace MechChess.Multiplayer
             }
         }
 
-        private IEnumerator SeekMatchRoutine(int timeMinutes, int incrementSec, bool rated, Action<bool, string> onComplete)
+        private IEnumerator SeekMatchRoutine(int timeMinutes, int incrementSec, bool rated, int targetElo, Action<bool, string> onComplete)
         {
             string jwt = GetAegisJwt();
             if (string.IsNullOrEmpty(jwt)) yield break;
@@ -1055,14 +1061,18 @@ namespace MechChess.Multiplayer
                 yield break;
             }
 
+            int safeTargetElo = Mathf.Clamp(targetElo > 0 ? targetElo : 1200, 400, 3000);
+            int lowRange = Mathf.Max(400, safeTargetElo - 200);
+            int highRange = Mathf.Min(3000, Mathf.Max(lowRange + (safeTargetElo < 550 ? 250 : 200), safeTargetElo + 200));
+
             string url = $"{GetBackendBaseUrl()}/api/lichess/seek";
             string ratedStr = rated ? "true" : "false";
-            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"use_rating_range\":true,\"rating_spread\":250}}";
+            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"use_rating_range\":true,\"rating_spread\":200,\"target_elo\":{safeTargetElo}}}";
 
-            Debug.Log($"[Lichess] Seeking human match via backend proxy ({timeMinutes}+{incrementSec}, rated={rated}, playerRating={LinkedElo})...");
+            Debug.Log($"[Lichess] Seeking human match via backend proxy ({timeMinutes}+{incrementSec}, rated={rated}, aegisTargetElo={safeTargetElo}, range={lowRange}-{highRange}, lichessElo={LinkedElo})...");
             onComplete?.Invoke(true, AegisLocalization.T(
-                $"Đang tìm kỳ thủ thực trên Lichess.org ({timeMinutes}+{incrementSec})...",
-                $"Seeking human opponent on Lichess.org ({timeMinutes}+{incrementSec})..."
+                $"Đang tìm kỳ thủ Lichess.org mức Elo {lowRange}-{highRange} ({timeMinutes}+{incrementSec})...",
+                $"Seeking Lichess.org opponent Elo {lowRange}-{highRange} ({timeMinutes}+{incrementSec})..."
             ));
 
             using (UnityWebRequest req = new UnityWebRequest(url, "POST"))

@@ -31,7 +31,7 @@ from app.config import (
     LICHESS_USER_AGENT,
 )
 from app.database import get_db
-from app.models import LichessAccount, LichessOAuthState, Player
+from app.models import LichessAccount, LichessOAuthState, Player, PlayerStats
 from app.schemas import (
     LichessAccountResponse,
     LichessChallengeRequest,
@@ -831,11 +831,27 @@ async def lichess_seek_match(
     safe_inc = max(0, req.increment)
     estimated_total_sec = safe_minutes * 60 + safe_inc * 40
     if estimated_total_sec >= 1500:
-        base_rating = acc.classical_rating
+        lichess_rating = acc.classical_rating
     elif estimated_total_sec >= 480:
-        base_rating = acc.rapid_rating
+        lichess_rating = acc.rapid_rating
     else:
-        base_rating = acc.blitz_rating
+        lichess_rating = acc.blitz_rating
+
+    # Prefer the player's authoritative Aegis Elo from DB so an 800-Elo Aegis player
+    # seeks ~600-1000 Lichess opponents instead of matching Lichess's 1500 default / 2000+.
+    aegis_elo = None
+    if getattr(player, "stats", None) is not None and getattr(player.stats, "elo", None) is not None:
+        aegis_elo = int(player.stats.elo)
+    else:
+        stats_res = await db.execute(select(PlayerStats.elo).where(PlayerStats.player_id == player.id))
+        db_elo = stats_res.scalar_one_or_none()
+        if db_elo is not None:
+            aegis_elo = int(db_elo)
+
+    if aegis_elo is None:
+        aegis_elo = int(req.target_elo) if req.target_elo is not None else int(lichess_rating)
+
+    base_rating = max(400, min(3000, aegis_elo))
 
     form_data = {
         "time": str(safe_minutes),
@@ -843,10 +859,13 @@ async def lichess_seek_match(
         "rated": "true" if req.rated else "false",
     }
     if req.use_rating_range and base_rating > 0:
-        low = max(0, base_rating - req.rating_spread)
-        high = min(3000, base_rating + req.rating_spread)
+        spread = min(400, max(50, int(req.rating_spread)))
+        low = max(400, base_rating - spread)
+        min_upper = low + 250 if base_rating < 550 else low + 200
+        high = min(3000, max(min_upper, base_rating + spread))
         form_data["ratingRange"] = f"{low}-{high}"
 
+    used_casual_fallback = False
     try:
         async with httpx.AsyncClient(timeout=125.0) as client:
             r = await client.post(
@@ -854,6 +873,25 @@ async def lichess_seek_match(
                 data=form_data,
                 headers=_lichess_headers(token=token, accept=None),
             )
+            # If Lichess rejects a rated seek whose ratingRange sits outside the Lichess account's
+            # own Glicko rating (e.g. 800 Aegis Elo vs 1500 provisional Lichess account), retry
+            # the exact same Elo-matched ratingRange as a casual seek so the opponent stays Elo-matched.
+            if r.status_code == 400 and form_data["rated"] == "true" and "ratingRange" in form_data:
+                logger.info(
+                    f"[LichessSeek] Rated seek rejected (400) for target Elo {base_rating} "
+                    f"(range={form_data['ratingRange']}, lichess_rating={lichess_rating}); "
+                    f"retrying with casual seek keeping ratingRange."
+                )
+                casual_form = dict(form_data)
+                casual_form["rated"] = "false"
+                r = await client.post(
+                    f"{LICHESS_API_BASE}/board/seek",
+                    data=casual_form,
+                    headers=_lichess_headers(token=token, accept=None),
+                )
+                used_casual_fallback = True
+                form_data = casual_form
+
             if r.status_code == 401:
                 acc.token_status = "requires_reauth"
                 await db.commit()
@@ -867,7 +905,9 @@ async def lichess_seek_match(
                     "status_code": r.status_code,
                     "body": r.text,
                     "used_rating": base_rating,
+                    "lichess_rating": lichess_rating,
                     "rating_range": form_data.get("ratingRange", ""),
+                    "used_casual_fallback": used_casual_fallback,
                 },
             )
     except httpx.TimeoutException:

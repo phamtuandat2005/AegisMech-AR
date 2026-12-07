@@ -275,6 +275,7 @@ namespace MechChess.Chess3D
             {
                 UIManager2D.Instance.OnResetGameClicked += ResetBoard;
                 UIManager2D.Instance.OnTriggerAIClicked += TriggerAIMove;
+                UIManager2D.Instance.OnTriggerHintClicked += TriggerHint;
             }
 
             // Link Lichess Online Opponent Moves
@@ -842,40 +843,59 @@ namespace MechChess.Chess3D
             }
         }
 
+        private bool CanLocalPlayerActOnBoard(out string blockReason)
+        {
+            blockReason = "";
+            if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null
+                && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
+            {
+                var online = MechChess.Multiplayer.OnlineMultiplayerManager.Instance;
+                if (!online.IsGameConnected || !online.HasBothPlayers)
+                {
+                    blockReason = AegisLocalization.T("[ONLINE] Đang chờ đối thủ kết nối vào phòng...", "[ONLINE] Waiting for opponent to join room...");
+                    return false;
+                }
+                if (currentTurn != online.MyRole)
+                {
+                    blockReason = AegisLocalization.T("⏳ Chưa tới lượt của bạn! Hãy chờ đối thủ đi cờ.", "⏳ Not your turn! Wait for opponent's move.");
+                    return false;
+                }
+            }
+
+            if (MechChess.Multiplayer.LichessBridge.Instance != null
+                && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch)
+            {
+                var lichess = MechChess.Multiplayer.LichessBridge.Instance;
+                PieceColor myLichessColor = lichess.IsPlayerWhite ? PieceColor.White : PieceColor.Black;
+                if (currentTurn != myLichessColor)
+                {
+                    blockReason = AegisLocalization.T("⏳ Chưa tới lượt của bạn trên Lichess!", "⏳ Not your turn on Lichess!");
+                    return false;
+                }
+            }
+
+            if (isVsAI && currentTurn == aiColor)
+            {
+                blockReason = AegisLocalization.T("⏳ Đang là lượt của AI!", "⏳ Currently AI's turn!");
+                return false;
+            }
+
+            return true;
+        }
+
         public void HandlePieceClicked(ChessPiece3D piece)
         {
             if (isGameOver || piece == null || piece.isCaptured) return;
+
+            if (!CanLocalPlayerActOnBoard(out _)) return;
+
+            // Online / Lichess / AI role isolation when selecting first piece
+            if (_selectedPiece == null && piece.pieceColor != currentTurn) return;
 
             // If an animation is in progress, tap immediately skips it
             if (_isBusyAnimating)
             {
                 SkipActiveAnimation();
-            }
-
-            // Online Multiplayer turn & role enforcement
-            if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null 
-                && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
-            {
-                var online = MechChess.Multiplayer.OnlineMultiplayerManager.Instance;
-                if (currentTurn != online.MyRole) return;
-                if (_selectedPiece == null && piece.pieceColor != online.MyRole) return;
-            }
-
-            // Lichess Online turn & role enforcement
-            if (MechChess.Multiplayer.LichessBridge.Instance != null 
-                && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch)
-            {
-                var lichess = MechChess.Multiplayer.LichessBridge.Instance;
-                PieceColor myLichessColor = lichess.IsPlayerWhite ? PieceColor.White : PieceColor.Black;
-                if (currentTurn != myLichessColor) return;
-                if (_selectedPiece == null && piece.pieceColor != myLichessColor) return;
-            }
-
-            // VS AI turn enforcement (prevent player from moving opponent AI pieces)
-            if (isVsAI)
-            {
-                if (currentTurn == aiColor) return;
-                if (_selectedPiece == null && piece.pieceColor == aiColor) return;
             }
 
             // If clicking on own piece -> toggle select / deselect
@@ -946,31 +966,13 @@ namespace MechChess.Chess3D
         {
             if (isGameOver) return;
 
+            if (!CanLocalPlayerActOnBoard(out _)) return;
+
             // If an animation is in progress, tap immediately skips it
             if (_isBusyAnimating)
             {
                 SkipActiveAnimation();
             }
-
-            // Online Multiplayer turn enforcement
-            if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null 
-                && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
-            {
-                var online = MechChess.Multiplayer.OnlineMultiplayerManager.Instance;
-                if (currentTurn != online.MyRole) return;
-            }
-
-            // Lichess Online turn enforcement
-            if (MechChess.Multiplayer.LichessBridge.Instance != null 
-                && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch)
-            {
-                var lichess = MechChess.Multiplayer.LichessBridge.Instance;
-                PieceColor myLichessColor = lichess.IsPlayerWhite ? PieceColor.White : PieceColor.Black;
-                if (currentTurn != myLichessColor) return;
-            }
-
-            // VS AI turn enforcement
-            if (isVsAI && currentTurn == aiColor) return;
 
             // If clicking on own piece -> select it
             ChessPiece3D clickedPiece = boardPieces[file, rank];
@@ -995,6 +997,8 @@ namespace MechChess.Chess3D
 
         public void ExecuteRemoteMove(string fromSquare, string toSquare, PieceType promoteTo = PieceType.Queen)
         {
+            SkipActiveAnimation();
+            DeselectPiece();
             _isExecutingRemoteMove = true;
             try
             {
@@ -1006,8 +1010,9 @@ namespace MechChess.Chess3D
             }
         }
 
-        public void ExecuteMove(ChessPiece3D piece, int targetFile, int targetRank, PieceType promoteTo = PieceType.Queen)
+        public void ExecuteMove(ChessPiece3D piece, int targetFile, int targetRank, PieceType promoteTo = PieceType.Queen, bool isRemoteMove = false)
         {
+            bool effectiveRemoteMove = isRemoteMove || _isExecutingRemoteMove;
             ClearHighlights();
             int startFile = piece.file;
             int startRank = piece.rank;
@@ -1118,7 +1123,7 @@ namespace MechChess.Chess3D
                         {
                             try
                             {
-                                FinalizeCaptureAndMove(piece, startFile, startRank, targetFile, targetRank, captured, isEnPassant, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: true);
+                                FinalizeCaptureAndMove(piece, startFile, startRank, targetFile, targetRank, captured, isEnPassant, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: true, isRemoteMove: effectiveRemoteMove);
                             }
                             catch (Exception ex)
                             {
@@ -1134,16 +1139,16 @@ namespace MechChess.Chess3D
                 }
                 else
                 {
-                    FinalizeCaptureAndMove(piece, startFile, startRank, targetFile, targetRank, captured, isEnPassant, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: false);
+                    FinalizeCaptureAndMove(piece, startFile, startRank, targetFile, targetRank, captured, isEnPassant, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: false, isRemoteMove: effectiveRemoteMove);
                 }
             }
             else
             {
-                FinalizeMove(piece, startFile, startRank, targetFile, targetRank, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: false);
+                FinalizeMove(piece, startFile, startRank, targetFile, targetRank, isCastling, historyRecord, moveNotation, promoteTo, skipPieceMoveAnim: false, isRemoteMove: effectiveRemoteMove);
             }
         }
 
-        private void FinalizeCaptureAndMove(ChessPiece3D piece, int startFile, int startRank, int targetFile, int targetRank, ChessPiece3D captured, bool isEnPassant, bool isCastling, MoveHistoryRecord historyRecord, string notation, PieceType promoteTo, bool skipPieceMoveAnim = false)
+        private void FinalizeCaptureAndMove(ChessPiece3D piece, int startFile, int startRank, int targetFile, int targetRank, ChessPiece3D captured, bool isEnPassant, bool isCastling, MoveHistoryRecord historyRecord, string notation, PieceType promoteTo, bool skipPieceMoveAnim = false, bool isRemoteMove = false)
         {
             if (isEnPassant)
             {
@@ -1161,10 +1166,10 @@ namespace MechChess.Chess3D
                 else captured.gameObject.SetActive(false);
             }
 
-            FinalizeMove(piece, startFile, startRank, targetFile, targetRank, isCastling, historyRecord, notation + " [CAPTURED]", promoteTo, skipPieceMoveAnim);
+            FinalizeMove(piece, startFile, startRank, targetFile, targetRank, isCastling, historyRecord, notation + " [CAPTURED]", promoteTo, skipPieceMoveAnim, isRemoteMove);
         }
 
-        private void FinalizeMove(ChessPiece3D piece, int startFile, int startRank, int targetFile, int targetRank, bool isCastling, MoveHistoryRecord historyRecord, string notation, PieceType promoteTo, bool skipPieceMoveAnim = false)
+        private void FinalizeMove(ChessPiece3D piece, int startFile, int startRank, int targetFile, int targetRank, bool isCastling, MoveHistoryRecord historyRecord, string notation, PieceType promoteTo, bool skipPieceMoveAnim = false, bool isRemoteMove = false)
         {
             boardPieces[piece.file, piece.rank] = null;
             boardPieces[targetFile, targetRank] = piece;
@@ -1268,26 +1273,26 @@ namespace MechChess.Chess3D
                 _moveHistoryStack.Push(historyRecord);
 
                 // If Promotion callback is hooked up and not a remote/AI move -> show UI selection!
-                if (OnPawnPromotionNeeded != null && !_isExecutingRemoteMove)
+                if (OnPawnPromotionNeeded != null && !isRemoteMove)
                 {
                     OnPawnPromotionNeeded.Invoke(piece, (selectedType) =>
                     {
-                        ApplyPawnPromotion(piece, selectedType, notation, startFile, startRank, targetFile, targetRank);
+                        ApplyPawnPromotion(piece, selectedType, notation, startFile, startRank, targetFile, targetRank, isRemoteMove);
                     });
                     return;
                 }
                 else
                 {
-                    ApplyPawnPromotion(piece, promoteTo, notation, startFile, startRank, targetFile, targetRank);
+                    ApplyPawnPromotion(piece, promoteTo, notation, startFile, startRank, targetFile, targetRank, isRemoteMove);
                     return;
                 }
             }
 
             _moveHistoryStack.Push(historyRecord);
-            PostMoveStateEvaluation(notation, startFile, startRank, targetFile, targetRank);
+            PostMoveStateEvaluation(notation, startFile, startRank, targetFile, targetRank, isRemoteMove);
         }
 
-        private void ApplyPawnPromotion(ChessPiece3D pawn, PieceType targetType, string notation, int sF, int sR, int tF, int tR)
+        private void ApplyPawnPromotion(ChessPiece3D pawn, PieceType targetType, string notation, int sF, int sR, int tF, int tR, bool isRemoteMove = false)
         {
             int f = pawn.file;
             int r = pawn.rank;
@@ -1297,10 +1302,10 @@ namespace MechChess.Chess3D
             SpawnPiece(targetType, col, f, r);
 
             string promoNotation = $"{notation} ={targetType.ToString().ToUpper()} [PROMOTION]";
-            PostMoveStateEvaluation(promoNotation, sF, sR, tF, tR);
+            PostMoveStateEvaluation(promoNotation, sF, sR, tF, tR, isRemoteMove);
         }
 
-        private void PostMoveStateEvaluation(string notation, int startFile, int startRank, int targetFile, int targetRank)
+        private void PostMoveStateEvaluation(string notation, int startFile, int startRank, int targetFile, int targetRank, bool isRemoteMove = false)
         {
             string fromSq = GetAlgebraic(startFile, startRank);
             string toSq = GetAlgebraic(targetFile, targetRank);
@@ -1332,7 +1337,7 @@ namespace MechChess.Chess3D
             // Sync with Online Opponent over WebSocket
             if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null 
                 && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch 
-                && !_isExecutingRemoteMove)
+                && !isRemoteMove)
             {
                 MechChess.Multiplayer.OnlineMultiplayerManager.Instance.SendMove(fromSq, toSq, notation, promoChar);
             }
@@ -1340,7 +1345,7 @@ namespace MechChess.Chess3D
             // Sync with Lichess Opponent over Lichess Board API
             if (MechChess.Multiplayer.LichessBridge.Instance != null 
                 && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch 
-                && !_isExecutingRemoteMove)
+                && !isRemoteMove)
             {
                 MechChess.Multiplayer.LichessBridge.Instance.SendMove(uciMove);
             }
@@ -2104,9 +2109,55 @@ namespace MechChess.Chess3D
             }
         }
 
+        /// <summary>
+        /// Visual-only Hint for the active local player: NEVER auto-plays or moves pieces,
+        /// and is strictly blocked during the opponent's turn in Online / Lichess / AI matches.
+        /// </summary>
+        public void TriggerHint()
+        {
+            if (isGameOver || _isAIThinking) return;
+
+            if (!CanLocalPlayerActOnBoard(out string blockReason))
+            {
+                if (UIManager2D.Instance != null && !string.IsNullOrEmpty(blockReason))
+                {
+                    UIManager2D.Instance.RecordMove(blockReason);
+                }
+                return;
+            }
+
+            AIMove bestMove = ComputeBestMoveMinimax(currentTurn, Mathf.Clamp(aiLevel, 2, 3));
+            if (bestMove != null && bestMove.piece != null)
+            {
+                ClearHighlights();
+                HighlightTile(bestMove.piece.file, bestMove.piece.rank, TileHighlightType.Selected);
+                bool isCap = boardPieces[bestMove.targetPos.x, bestMove.targetPos.y] != null;
+                HighlightTile(bestMove.targetPos.x, bestMove.targetPos.y, isCap ? TileHighlightType.Capture : TileHighlightType.Move);
+
+                string fromSq = GetAlgebraic(bestMove.piece.file, bestMove.piece.rank);
+                string toSq = GetAlgebraic(bestMove.targetPos.x, bestMove.targetPos.y);
+                if (UIManager2D.Instance != null)
+                {
+                    UIManager2D.Instance.RecordMove(AegisLocalization.T(
+                        $"💡 [GỢI Ý] Nên đi: {fromSq} ➔ {toSq}",
+                        $"💡 [HINT] Suggested move: {fromSq} ➔ {toSq}"
+                    ));
+                }
+            }
+        }
+
         public void TriggerAIMove()
         {
             if (isGameOver || _isAIThinking) return;
+
+            bool isRemotePvP = (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null && MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
+                            || (MechChess.Multiplayer.LichessBridge.Instance != null && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch);
+            if (isRemotePvP || (isVsAI && currentTurn != aiColor))
+            {
+                TriggerHint();
+                return;
+            }
+
             StartCoroutine(PlayAIMoveRoutine());
         }
 

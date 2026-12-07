@@ -457,6 +457,7 @@ namespace MechChess.UI
         private Text _matchmakingTimerTxt;
         private Text _matchmakingStatusTxt;
         private GameObject _btnQuickRivalMatchObj;
+        private GameObject _btnLichessQuickLinkObj;
         private string _currentMatchmakingPhase = "searching";
         private RectTransform _radarIconRt;
         private Coroutine _matchmakingTimerCoroutine;
@@ -467,7 +468,8 @@ namespace MechChess.UI
         private GameObject _lichessOAuthCancelBtnObj;
         private GameObject _lichessOAuthUnlinkBtnObj;
         private GameObject _lichessOAuthSkipBtnObj;
-        private InputField _lichessChallengeUserInput;
+        private GameObject _lichessDoneBtnObj;
+        private Action _pendingAfterLichessAction;
         private Text _lichessStatusStripTxt;
         private Text _lichessModalStatusTxt;
         private bool _lichessOpenedSignup = false;
@@ -10977,21 +10979,29 @@ namespace MechChess.UI
                         if (_loginModal != null) _loginModal.SetActive(false);
                         UpdateUserProfileUI();
                         ShowToast(AegisLocalization.T($"Xin chào {UserAccountManager.Instance.CurrentUsername}!", $"Welcome {UserAccountManager.Instance.CurrentUsername}!"), ToastType.Success);
-                        if (isRegister && (LichessBridge.Instance == null || !LichessBridge.Instance.IsProfileLoaded))
+                        bool needsLichessPrompt = isRegister
+                            && (LichessBridge.Instance == null || !LichessBridge.Instance.IsProfileLoaded)
+                            && (UserAccountManager.Instance.CurrentProfile == null || !UserAccountManager.Instance.CurrentProfile.lichess_connected);
+                        if (needsLichessPrompt)
                         {
                             _lichessFromRegistration = true;
                             _lichessOpenedSignup = false;
+                            _pendingAfterLichessAction = _postLoginAction;
+                            _postLoginAction = null;
                             OpenLichessConnectModal();
                             if (_lichessModalStatusTxt != null)
                             {
                                 _lichessModalStatusTxt.text = AegisLocalization.T(
-                                    "<color=#80D8FF>Bước 2/2: Liên kết tài khoản Lichess qua OAuth2 (hoặc bấm Để sau để vào game ngay).</color>",
-                                    "<color=#80D8FF>Step 2/2: Link your Lichess account via OAuth2 (or skip for now).</color>"
+                                    "<color=#90A4AE>Liên kết Lichess để tự động ghép đối thủ toàn cầu theo Elo.</color>",
+                                    "<color=#90A4AE>Link Lichess to auto-match global Elo opponents.</color>"
                                 );
                             }
                         }
-                        _postLoginAction?.Invoke();
-                        _postLoginAction = null;
+                        else
+                        {
+                            _postLoginAction?.Invoke();
+                            _postLoginAction = null;
+                        }
                     }
                     else
                     {
@@ -11024,8 +11034,28 @@ namespace MechChess.UI
                         if (_loginModal != null) _loginModal.SetActive(false);
                         UpdateUserProfileUI();
                         ShowToast(AegisLocalization.T($"Xin chào {UserAccountManager.Instance.CurrentUsername}!", $"Welcome {UserAccountManager.Instance.CurrentUsername}!"), ToastType.Success);
-                        _postLoginAction?.Invoke();
-                        _postLoginAction = null;
+                        bool googleNeedsLichess = (LichessBridge.Instance == null || !LichessBridge.Instance.IsProfileLoaded)
+                            && (UserAccountManager.Instance.CurrentProfile == null || !UserAccountManager.Instance.CurrentProfile.lichess_connected);
+                        if (googleNeedsLichess)
+                        {
+                            _lichessFromRegistration = true;
+                            _lichessOpenedSignup = false;
+                            _pendingAfterLichessAction = _postLoginAction;
+                            _postLoginAction = null;
+                            OpenLichessConnectModal();
+                            if (_lichessModalStatusTxt != null)
+                            {
+                                _lichessModalStatusTxt.text = AegisLocalization.T(
+                                    "<color=#90A4AE>Liên kết Lichess để tự động ghép đối thủ toàn cầu theo Elo.</color>",
+                                    "<color=#90A4AE>Link Lichess to auto-match global Elo opponents.</color>"
+                                );
+                            }
+                        }
+                        else
+                        {
+                            _postLoginAction?.Invoke();
+                            _postLoginAction = null;
+                        }
                     }
                 });
             }
@@ -11159,21 +11189,22 @@ namespace MechChess.UI
             if (_lichessOAuthCancelBtnObj != null) _lichessOAuthCancelBtnObj.SetActive(isLinking);
             if (_lichessOAuthUnlinkBtnObj != null) _lichessOAuthUnlinkBtnObj.SetActive(isConnected);
             if (_lichessOAuthSkipBtnObj != null) _lichessOAuthSkipBtnObj.SetActive(!isConnected);
+            if (_lichessDoneBtnObj != null) _lichessDoneBtnObj.SetActive(isConnected);
 
             if (isConnected)
             {
                 _lichessOpenedSignup = false;
                 _lichessFromRegistration = false;
                 _lichessStatusStripTxt.text = AegisLocalization.T(
-                    $"<color=#69F0AE>● Connected:</color> <b>{lb.LinkedUsername}</b> • Rapid <b>{lb.LinkedRapidRating}</b> | Blitz <b>{lb.LinkedBlitzRating}</b> | Classical <b>{lb.LinkedClassicalRating}</b>",
-                    $"<color=#69F0AE>● Connected:</color> <b>{lb.LinkedUsername}</b> • Rapid <b>{lb.LinkedRapidRating}</b> | Blitz <b>{lb.LinkedBlitzRating}</b> | Classical <b>{lb.LinkedClassicalRating}</b>"
+                    $"<color=#69F0AE>Đã liên kết:</color> <b>{lb.LinkedUsername}</b>  •  Rapid <b>{lb.LinkedRapidRating}</b>",
+                    $"<color=#69F0AE>Linked:</color> <b>{lb.LinkedUsername}</b>  •  Rapid <b>{lb.LinkedRapidRating}</b>"
                 );
             }
             else if (isLinking)
             {
                 _lichessStatusStripTxt.text = AegisLocalization.T(
-                    "<color=#80D8FF>⏳ Linking: Đang chờ bạn đăng nhập & cấp quyền trên trình duyệt...</color>",
-                    "<color=#80D8FF>⏳ Linking: Waiting for browser login & OAuth approval...</color>"
+                    "<color=#80D8FF>Đang chờ bạn xác thực Lichess trên trình duyệt...</color>",
+                    "<color=#80D8FF>Waiting for Lichess authorization in browser...</color>"
                 );
             }
             else if (lb.LinkStatus == LichessLinkStatus.Failed)
@@ -11181,54 +11212,26 @@ namespace MechChess.UI
                 string err = string.IsNullOrEmpty(lb.LastLinkError)
                     ? AegisLocalization.T("Liên kết thất bại.", "Linking failed.")
                     : lb.LastLinkError;
-                _lichessStatusStripTxt.text = $"<color=#EF4444>✕ Failed:</color> {err}";
+                _lichessStatusStripTxt.text = $"<color=#EF4444>{err}</color>";
             }
             else
             {
                 _lichessStatusStripTxt.text = AegisLocalization.T(
-                    "<color=#FFA726>○ Not Linked: Chưa liên kết tài khoản Lichess (OAuth2 PKCE)</color>",
-                    "<color=#FFA726>○ Not Linked: Lichess account not linked yet (OAuth2 PKCE)</color>"
+                    "<color=#B99A61>Chưa liên kết tài khoản Lichess</color>",
+                    "<color=#B99A61>Lichess account not linked</color>"
                 );
             }
         }
 
-        private void StartLichessSeekFlow(int minutes, int increment)
+        private void CloseLichessModalAndResume()
         {
-            var lb = LichessBridge.Instance;
-            if (lb == null) return;
-
-            if (!lb.HasToken)
-            {
-                if (_lichessModalStatusTxt != null)
-                {
-                    _lichessModalStatusTxt.text = AegisLocalization.T(
-                        "<color=#EF4444>Vui lòng liên kết tài khoản Lichess qua OAuth2 trước khi tìm trận!</color>",
-                        "<color=#EF4444>Please link your Lichess account via OAuth2 first!</color>"
-                    );
-                }
-                return;
-            }
-
-            if (_lichessModalStatusTxt != null)
-            {
-                _lichessModalStatusTxt.text = AegisLocalization.T(
-                    $"<color=#69F0AE>⏳ Đang gửi yêu cầu ghép trận {minutes}+{increment} lên Lichess.org...</color>",
-                    $"<color=#69F0AE>⏳ Seeking {minutes}+{increment} human match on Lichess.org...</color>"
-                );
-            }
-
-            lb.SeekHumanMatch(minutes, increment, rated: true, onComplete: (ok, msg) =>
-            {
-                if (_lichessModalStatusTxt != null)
-                {
-                    string col = ok ? "#69F0AE" : "#FFA726";
-                    _lichessModalStatusTxt.text = $"<color={col}>{msg}</color>";
-                }
-                if (!ok)
-                {
-                    ShowToast(msg, ToastType.Warning);
-                }
-            });
+            if (LichessBridge.Instance != null && LichessBridge.Instance.IsOAuthInProgress)
+                LichessBridge.Instance.CancelPendingOAuth(false);
+            _lichessFromRegistration = false;
+            _lichessConnectModal.SetActive(false);
+            var nextAct = _pendingAfterLichessAction;
+            _pendingAfterLichessAction = null;
+            nextAct?.Invoke();
         }
 
         private void BuildLichessConnectModal(Transform parent, Font font)
@@ -11239,18 +11242,16 @@ namespace MechChess.UI
             cardObj.transform.SetParent(_lichessConnectModal.transform, false);
 
             Image cardImg = cardObj.AddComponent<Image>();
-            cardImg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(700, 610, 24f, ColGlassFill, new Color(0.35f, 0.90f, 0.60f), 2f);
+            cardImg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(600, 340, 24f, ColGlassFill, ColCyanBorder, 2f);
             cardImg.type = Image.Type.Sliced;
 
             RectTransform cardRt = cardObj.GetComponent<RectTransform>();
             cardRt.anchoredPosition = Vector2.zero;
-            cardRt.sizeDelta = new Vector2(700f, 610f);
+            cardRt.sizeDelta = new Vector2(600f, 340f);
 
-            CreateModalHeader(cardObj.transform, AegisLocalization.T("🌍  ĐẤU TRƯỜNG LICHESS.ORG (NGƯỜI THẬT)", "🌍  LICHESS.ORG GLOBAL ARENA"), () =>
+            CreateModalHeader(cardObj.transform, AegisLocalization.T("LIÊN KẾT LICHESS", "LINK LICHESS ACCOUNT"), () =>
             {
-                if (LichessBridge.Instance != null && LichessBridge.Instance.IsSeekingMatch)
-                    LichessBridge.Instance.CancelMatch();
-                _lichessConnectModal.SetActive(false);
+                CloseLichessModalAndResume();
             }, font);
 
             // Account Status Strip
@@ -11259,15 +11260,16 @@ namespace MechChess.UI
             _lichessStatusStripTxt = stripObj.AddComponent<Text>();
             _lichessStatusStripTxt.supportRichText = true;
             _lichessStatusStripTxt.font = font;
-            _lichessStatusStripTxt.fontSize = 17;
+            _lichessStatusStripTxt.fontSize = 16;
+            _lichessStatusStripTxt.fontStyle = FontStyle.Bold;
             _lichessStatusStripTxt.alignment = TextAnchor.MiddleCenter;
             _lichessStatusStripTxt.color = ColTextWhite;
             RectTransform stripRt = stripObj.GetComponent<RectTransform>();
-            stripRt.anchoredPosition = new Vector2(0f, 212f);
-            stripRt.sizeDelta = new Vector2(640f, 34f);
+            stripRt.anchoredPosition = new Vector2(0f, 66f);
+            stripRt.sizeDelta = new Vector2(520f, 32f);
 
-            // OAuth2 PKCE Account Linking Row (No manual API token input required)
-            _lichessOAuthLinkBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessOAuthLink", AegisLocalization.T("🔗  ĐĂNG NHẬP & LIÊN KẾT LICHESS", "🔗  LINK LICHESS (OAUTH2)"), new Vector2(-148f, 155f), new Vector2(292f, 46f), ColGoldCta, ColDarkBtnText, 15, () =>
+            // Primary Action Row (matches BuildLoginModal Sign In / Create Account)
+            _lichessOAuthLinkBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessOAuthLink", AegisLocalization.T("LIÊN KẾT LICHESS", "LINK LICHESS"), new Vector2(-132f, 6f), new Vector2(248f, 48f), ColGoldCta, ColDarkBtnText, 16, () =>
             {
                 if (LichessBridge.Instance == null) return;
                 if (UserAccountManager.Instance == null || !UserAccountManager.Instance.IsLoggedIn)
@@ -11284,11 +11286,15 @@ namespace MechChess.UI
                         _lichessModalStatusTxt.text = $"<color={col}>{msg}</color>";
                     }
                     UpdateLichessStatusStrip();
-                    if (ok) ShowToast(msg, ToastType.Success);
+                    if (ok)
+                    {
+                        _lichessFromRegistration = false;
+                        ShowToast(msg, ToastType.Success);
+                    }
                 });
-            }, font, ColGoldBorder, 1.4f);
+            }, font, ColGoldBorder, 1.5f);
 
-            _lichessOAuthSignupBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessSignup", AegisLocalization.T("📝  CHƯA CÓ? ĐĂNG KÝ LICHESS", "📝  CREATE LICHESS ACCOUNT"), new Vector2(152f, 155f), new Vector2(284f, 46f), new Color(0.08f, 0.20f, 0.30f, 0.96f), ColCyanGlow, 14, () =>
+            _lichessOAuthSignupBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessSignup", AegisLocalization.T("TẠO TÀI KHOẢN", "CREATE ACCOUNT"), new Vector2(132f, 6f), new Vector2(248f, 48f), ColGlassFill, ColCyanGlow, 16, () =>
             {
                 if (LichessBridge.Instance == null) return;
                 if (UserAccountManager.Instance == null || !UserAccountManager.Instance.IsLoggedIn)
@@ -11302,20 +11308,20 @@ namespace MechChess.UI
                 if (_lichessModalStatusTxt != null)
                 {
                     _lichessModalStatusTxt.text = AegisLocalization.T(
-                        "<color=#80D8FF>Đã mở trang đăng ký Lichess.org. Sau khi tạo xong tài khoản, hãy bấm 'ĐĂNG NHẬP & LIÊN KẾT LICHESS'!</color>",
-                        "<color=#80D8FF>Opened Lichess.org signup. Once created, click 'LINK LICHESS (OAUTH2)'!</color>"
+                        "<color=#80D8FF>Đã mở trang đăng ký Lichess.org. Tạo xong hãy bấm 'LIÊN KẾT LICHESS'.</color>",
+                        "<color=#80D8FF>Opened Lichess.org signup. Once done, click 'LINK LICHESS'.</color>"
                     );
                 }
-            }, font, ColCyanBorder, 1.4f);
+            }, font, ColCyanBorder, 1.5f);
 
-            _lichessOAuthCancelBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessCancelOAuth", AegisLocalization.T("✕  HỦY CHỜ OAUTH (TIẾP TỤC SAU)", "✕  CANCEL OAUTH (LINK LATER)"), new Vector2(0f, 155f), new Vector2(360f, 46f), new Color(0.35f, 0.12f, 0.14f, 0.96f), Color.white, 15, () =>
+            _lichessOAuthCancelBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessCancelOAuth", AegisLocalization.T("HỦY XÁC THỰC", "CANCEL AUTH"), new Vector2(0f, 6f), new Vector2(260f, 48f), ColGlassFill, new Color(1f, 0.55f, 0.55f), 16, () =>
             {
                 if (LichessBridge.Instance != null) LichessBridge.Instance.CancelPendingOAuth(true);
                 UpdateLichessStatusStrip();
-            }, font, new Color(0.95f, 0.4f, 0.4f), 1.4f);
+            }, font, new Color(0.85f, 0.28f, 0.28f), 1.4f);
             _lichessOAuthCancelBtnObj.SetActive(false);
 
-            _lichessOAuthUnlinkBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessUnlink", AegisLocalization.T("🔓  HỦY LIÊN KẾT LICHESS", "🔓  UNLINK LICHESS"), new Vector2(0f, 155f), new Vector2(280f, 44f), new Color(0.28f, 0.12f, 0.14f, 0.94f), new Color(1f, 0.72f, 0.72f), 14, () =>
+            _lichessOAuthUnlinkBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessUnlink", AegisLocalization.T("HỦY LIÊN KẾT LICHESS", "UNLINK LICHESS"), new Vector2(0f, 6f), new Vector2(260f, 48f), ColGlassFill, new Color(1f, 0.65f, 0.65f), 15, () =>
             {
                 if (LichessBridge.Instance == null) return;
                 LichessBridge.Instance.UnlinkLichessAccount((ok, msg) =>
@@ -11323,89 +11329,41 @@ namespace MechChess.UI
                     UpdateLichessStatusStrip();
                     if (_lichessModalStatusTxt != null)
                     {
-                        string col = ok ? "#FFA726" : "#EF4444";
+                        string col = ok ? "#B99A61" : "#EF4444";
                         _lichessModalStatusTxt.text = $"<color={col}>{msg}</color>";
                     }
                     ShowToast(msg, ok ? ToastType.Info : ToastType.Error);
                 });
-            }, font, new Color(0.85f, 0.35f, 0.35f), 1.2f);
+            }, font, new Color(0.85f, 0.35f, 0.35f), 1.4f);
             _lichessOAuthUnlinkBtnObj.SetActive(false);
 
-            _lichessOAuthSkipBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessSkip", AegisLocalization.T("ĐỂ SAU (VÀO GAME)", "SKIP FOR NOW"), new Vector2(0f, -245f), new Vector2(220f, 36f), new Color(0.14f, 0.18f, 0.24f, 0.90f), ColTextMuted, 13, () =>
-            {
-                if (LichessBridge.Instance != null && LichessBridge.Instance.IsOAuthInProgress)
-                    LichessBridge.Instance.CancelPendingOAuth(false);
-                _lichessFromRegistration = false;
-                _lichessConnectModal.SetActive(false);
-            }, font, ColMutedBorder, 1.0f);
-
-            // Main Human Matchmaking Buttons (10+0 and 15+10 Rapid - required by Lichess Board API)
-            CreateMenuActionButton(cardObj.transform, "BtnSeekLichess10", AegisLocalization.T("⚔️  GHÉP NGƯỜI THẬT 10+0 (RAPID)", "⚔️  SEEK HUMAN 10+0 (RAPID)"), new Vector2(-150f, 75f), new Vector2(288f, 54f), new Color(0.08f, 0.25f, 0.16f, 0.96f), new Color(0.55f, 1.0f, 0.72f), 16, () =>
-            {
-                StartLichessSeekFlow(10, 0);
-            }, font, new Color(0.35f, 0.90f, 0.60f), 1.6f);
-
-            CreateMenuActionButton(cardObj.transform, "BtnSeekLichess15", AegisLocalization.T("⏱️  GHÉP NGƯỜI THẬT 15+10", "⏱️  SEEK HUMAN 15+10"), new Vector2(150f, 75f), new Vector2(288f, 54f), new Color(0.08f, 0.20f, 0.28f, 0.96f), ColCyanGlow, 16, () =>
-            {
-                StartLichessSeekFlow(15, 10);
-            }, font, ColCyanBorder, 1.6f);
-
-            // Direct Username Challenge Row
-            CreateTextComp(cardObj.transform, AegisLocalization.T("THÁCH ĐẤU KỲ THỦ LICHESS CỤ THỂ (THEO USERNAME):", "CHALLENGE A SPECIFIC LICHESS PLAYER (USERNAME):"), 14, FontStyle.Bold, ColTextMuted, font, new Vector2(0f, 12f), new Vector2(600f, 24f));
-
-            _lichessChallengeUserInput = CreateInputField(cardObj.transform, "LichessUserInput", AegisLocalization.T("Nhập username Lichess (vd: DrNykterstein)...", "Enter Lichess username..."), new Vector2(-88f, -32f), new Vector2(420f, 46f), font);
-
-            CreateMenuActionButton(cardObj.transform, "BtnChallengeLichessUser", AegisLocalization.T("MỜI ĐẤU", "CHALLENGE"), new Vector2(196f, -32f), new Vector2(130f, 46f), new Color(0.12f, 0.20f, 0.34f, 0.96f), ColCyanGlow, 16, () =>
-            {
-                var lb = LichessBridge.Instance;
-                if (lb == null || _lichessChallengeUserInput == null) return;
-                lb.ChallengeLichessUser(_lichessChallengeUserInput.text, 10, 0, rated: false, onComplete: (ok, msg) =>
-                {
-                    if (_lichessModalStatusTxt != null)
-                    {
-                        string col = ok ? "#69F0AE" : "#EF4444";
-                        _lichessModalStatusTxt.text = $"<color={col}>{msg}</color>";
-                    }
-                });
-            }, font, ColCyanBorder, 1.4f);
-
-            // Status Message Box
+            // Status / Helper Message Box
             GameObject msObj = new GameObject("LichessModalStatus");
             msObj.transform.SetParent(cardObj.transform, false);
             _lichessModalStatusTxt = msObj.AddComponent<Text>();
             _lichessModalStatusTxt.supportRichText = true;
             _lichessModalStatusTxt.text = "";
             _lichessModalStatusTxt.font = font;
-            _lichessModalStatusTxt.fontSize = 15;
+            _lichessModalStatusTxt.fontSize = 14;
             _lichessModalStatusTxt.alignment = TextAnchor.MiddleCenter;
-            _lichessModalStatusTxt.color = ColTextWhite;
+            _lichessModalStatusTxt.color = ColTextMuted;
             _lichessModalStatusTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
             _lichessModalStatusTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform msRt = msObj.GetComponent<RectTransform>();
-            msRt.anchoredPosition = new Vector2(0f, -106f);
-            msRt.sizeDelta = new Vector2(600f, 64f);
+            msRt.anchoredPosition = new Vector2(0f, -52f);
+            msRt.sizeDelta = new Vector2(520f, 38f);
 
-            // Bottom Row: Stockfish Fallback + Cancel/Close
-            CreateMenuActionButton(cardObj.transform, "BtnLichessStockfish", AegisLocalization.T("🤖 ĐẤU STOCKFISH LICHESS", "🤖 PLAY LICHESS STOCKFISH"), new Vector2(-145f, -215f), new Vector2(270f, 46f), new Color(0.18f, 0.14f, 0.08f, 0.96f), ColGoldCta, 15, () =>
+            // Footer Action Row (Single clean button: ĐỂ SAU when unlinked, XONG when connected)
+            _lichessOAuthSkipBtnObj = CreateMenuActionButton(cardObj.transform, "BtnLichessSkip", AegisLocalization.T("ĐỂ SAU", "SKIP"), new Vector2(0f, -112f), new Vector2(180f, 42f), ColGlassFill, ColTextMuted, 15, () =>
             {
-                if (LichessBridge.Instance != null)
-                {
-                    if (_lichessModalStatusTxt != null)
-                        _lichessModalStatusTxt.text = AegisLocalization.T("<color=#FFD54F>⏳ Đang tạo bàn đấu với Stockfish trên Lichess...</color>", "<color=#FFD54F>⏳ Creating Lichess Stockfish match...</color>");
-                    LichessBridge.Instance.ChallengeLichessAI(3, (ok, msg) =>
-                    {
-                        if (!ok && _lichessModalStatusTxt != null)
-                            _lichessModalStatusTxt.text = $"<color=#EF4444>{msg}</color>";
-                    });
-                }
-            }, font, ColGoldBorder, 1.4f);
+                CloseLichessModalAndResume();
+            }, font, ColMutedBorder, 1.2f);
 
-            CreateMenuActionButton(cardObj.transform, "BtnCloseLichess", AegisLocalization.T("HỦY / ĐÓNG", "CANCEL / CLOSE"), new Vector2(145f, -215f), new Vector2(270f, 46f), new Color(0.28f, 0.08f, 0.08f, 0.95f), new Color(1f, 0.45f, 0.45f), 16, () =>
+            _lichessDoneBtnObj = CreateMenuActionButton(cardObj.transform, "BtnCloseLichess", AegisLocalization.T("XONG", "DONE"), new Vector2(0f, -112f), new Vector2(180f, 42f), ColGlassFill, ColCyanGlow, 15, () =>
             {
-                if (LichessBridge.Instance != null && LichessBridge.Instance.IsSeekingMatch)
-                    LichessBridge.Instance.CancelMatch();
-                _lichessConnectModal.SetActive(false);
-            }, font, new Color(0.85f, 0.25f, 0.25f), 1.4f);
+                CloseLichessModalAndResume();
+            }, font, ColCyanBorder, 1.4f);
+            _lichessDoneBtnObj.SetActive(false);
 
             _lichessConnectModal.SetActive(false);
         }
@@ -11424,21 +11382,40 @@ namespace MechChess.UI
                 _btnQuickRivalMatchObj.SetActive(false);
             }
 
-            // Dual Matchmaking: search simultaneously on Aegis Server AND Lichess.org (no player token input required)
+            // Dual Matchmaking: search simultaneously on Aegis Server AND Lichess.org
             if (OnlineMultiplayerManager.Instance != null)
             {
                 OnlineMultiplayerManager.Instance.StartRandomMatchmaking("10 + 0");
             }
 
-            if (LichessBridge.Instance != null && LichessBridge.Instance.HasToken)
+            if (LichessBridge.Instance != null)
             {
-                LichessBridge.Instance.SeekHumanMatch(10, 0, rated: true, onComplete: (ok, msg) =>
+                if (LichessBridge.Instance.HasToken)
                 {
-                    if (!ok && !string.IsNullOrEmpty(msg))
+                    if (_btnLichessQuickLinkObj != null) _btnLichessQuickLinkObj.SetActive(false);
+                    LichessBridge.Instance.SeekHumanMatch(10, 0, rated: true, onComplete: (ok, msg) =>
                     {
-                        Debug.Log($"[DualMatchmaking] Lichess seek standby: {msg}");
+                        if (!ok && !string.IsNullOrEmpty(msg))
+                        {
+                            Debug.Log($"[DualMatchmaking] Lichess seek standby: {msg}");
+                        }
+                    });
+                }
+                else
+                {
+                    if (_btnLichessQuickLinkObj != null) _btnLichessQuickLinkObj.SetActive(true);
+                    if (UserAccountManager.Instance != null && UserAccountManager.Instance.IsLoggedIn)
+                    {
+                        LichessBridge.Instance.FetchAccountProfile((ok, _, __) =>
+                        {
+                            if (ok && _matchmakingModal != null && _matchmakingModal.activeSelf && !LichessBridge.Instance.IsInLichessMatch)
+                            {
+                                if (_btnLichessQuickLinkObj != null) _btnLichessQuickLinkObj.SetActive(false);
+                                LichessBridge.Instance.SeekHumanMatch(10, 0, rated: true);
+                            }
+                        });
                     }
-                });
+                }
             }
 
             UpdateMatchmakingStatusLabel(0f);
@@ -11543,12 +11520,12 @@ namespace MechChess.UI
             cardObj.transform.SetParent(_matchmakingModal.transform, false);
 
             Image cardImg = cardObj.AddComponent<Image>();
-            cardImg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(620, 490, 24f, ColGlassFill, ColCyanBorder, 2f);
+            cardImg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(620, 530, 24f, ColGlassFill, ColCyanBorder, 2f);
             cardImg.type = Image.Type.Sliced;
 
             RectTransform cardRt = cardObj.GetComponent<RectTransform>();
             cardRt.anchoredPosition = Vector2.zero;
-            cardRt.sizeDelta = new Vector2(620f, 490f);
+            cardRt.sizeDelta = new Vector2(620f, 530f);
 
             // Radar Icon
             GameObject radarObj = new GameObject("RadarIcon");
@@ -11561,10 +11538,10 @@ namespace MechChess.UI
             radarTxt.alignment = TextAnchor.MiddleCenter;
             radarTxt.color = ColCyanBorder;
             _radarIconRt = radarObj.GetComponent<RectTransform>();
-            _radarIconRt.anchoredPosition = new Vector2(0f, 152f);
+            _radarIconRt.anchoredPosition = new Vector2(0f, 174f);
             _radarIconRt.sizeDelta = new Vector2(80f, 80f);
 
-            CreateTextComp(cardObj.transform, AegisLocalization.T("ĐANG TÌM ĐỐI THỦ ONLINE...", "SEARCHING FOR ONLINE OPPONENT..."), 22, FontStyle.Bold, ColTextWhite, font, new Vector2(0f, 88f), new Vector2(560f, 36f));
+            CreateTextComp(cardObj.transform, AegisLocalization.T("ĐANG TÌM ĐỐI THỦ ONLINE...", "SEARCHING FOR ONLINE OPPONENT..."), 22, FontStyle.Bold, ColTextWhite, font, new Vector2(0f, 110f), new Vector2(560f, 36f));
 
             GameObject sObj = new GameObject("Status");
             sObj.transform.SetParent(cardObj.transform, false);
@@ -11579,7 +11556,7 @@ namespace MechChess.UI
             _matchmakingStatusTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
             _matchmakingStatusTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform sRt = sObj.GetComponent<RectTransform>();
-            sRt.anchoredPosition = new Vector2(0f, 28f);
+            sRt.anchoredPosition = new Vector2(0f, 50f);
             sRt.sizeDelta = new Vector2(530f, 66f);
 
             GameObject timerObj = new GameObject("Timer");
@@ -11594,16 +11571,44 @@ namespace MechChess.UI
             _matchmakingTimerTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
             _matchmakingTimerTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform tRt = timerObj.GetComponent<RectTransform>();
-            tRt.anchoredPosition = new Vector2(0f, -32f);
+            tRt.anchoredPosition = new Vector2(0f, -12f);
             tRt.sizeDelta = new Vector2(520f, 32f);
+
+            // Lichess OAuth quick-link button when Lichess isn't linked yet
+            _btnLichessQuickLinkObj = CreateMenuActionButton(
+                cardObj.transform,
+                "BtnLichessQuickLink",
+                AegisLocalization.T("LIÊN KẾT LICHESS (GHÉP TOÀN CẦU)", "LINK LICHESS (GLOBAL QUEUE)"),
+                new Vector2(0f, -64f),
+                new Vector2(380f, 44f),
+                ColGlassFill,
+                ColCyanGlow,
+                15,
+                () =>
+                {
+                    if (OnlineMultiplayerManager.Instance != null) OnlineMultiplayerManager.Instance.CancelRandomMatchmaking();
+                    if (LichessBridge.Instance != null) LichessBridge.Instance.CancelMatch();
+                    if (_matchmakingTimerCoroutine != null) StopCoroutine(_matchmakingTimerCoroutine);
+                    _matchmakingModal.SetActive(false);
+                    _pendingAfterLichessAction = () => StartFastOnlineMatchmaking();
+                    OpenLichessConnectModal();
+                },
+                font,
+                ColCyanBorder,
+                1.4f
+            );
+            if (_btnLichessQuickLinkObj != null)
+            {
+                _btnLichessQuickLinkObj.SetActive(LichessBridge.Instance == null || !LichessBridge.Instance.HasToken);
+            }
 
             // Quick Match button (revealed after 8s if solo in queue so player never gets stuck waiting forever)
             _btnQuickRivalMatchObj = CreateMenuActionButton(
                 cardObj.transform,
                 "BtnQuickRivalMatch",
                 AegisLocalization.T("⚡ GHÉP NHANH (ĐẤU NGAY)", "⚡ QUICK MATCH (PLAY NOW)"),
-                new Vector2(0f, -94f),
-                new Vector2(360f, 46f),
+                new Vector2(0f, -118f),
+                new Vector2(360f, 44f),
                 new Color(0.10f, 0.26f, 0.16f, 0.96f),
                 new Color(0.55f, 1.0f, 0.72f),
                 16,
@@ -11621,7 +11626,7 @@ namespace MechChess.UI
             if (_btnQuickRivalMatchObj != null) _btnQuickRivalMatchObj.SetActive(false);
 
             // Bottom Row: Challenge Friend shortcut + Cancel Queue
-            CreateMenuActionButton(cardObj.transform, "BtnSwitchFriendDuel", AegisLocalization.T("👥 MỜI BẠN BÈ", "👥 INVITE FRIEND"), new Vector2(-142f, -158f), new Vector2(256f, 46f), new Color(0.06f, 0.16f, 0.24f, 0.95f), ColCyanGlow, 16, () =>
+            CreateMenuActionButton(cardObj.transform, "BtnSwitchFriendDuel", AegisLocalization.T("👥 MỜI BẠN BÈ", "👥 INVITE FRIEND"), new Vector2(-142f, -184f), new Vector2(256f, 46f), new Color(0.06f, 0.16f, 0.24f, 0.95f), ColCyanGlow, 16, () =>
             {
                 if (OnlineMultiplayerManager.Instance != null) OnlineMultiplayerManager.Instance.CancelRandomMatchmaking();
                 if (LichessBridge.Instance != null) LichessBridge.Instance.CancelMatch();
@@ -11630,7 +11635,7 @@ namespace MechChess.UI
                 ShowFriendModal();
             }, font, ColCyanBorder, 1.4f);
 
-            CreateMenuActionButton(cardObj.transform, "BtnCancelMatchmaking", AegisLocalization.T("HỦY TÌM TRẬN", "CANCEL QUEUE"), new Vector2(142f, -158f), new Vector2(256f, 46f), new Color(0.28f, 0.08f, 0.08f, 0.95f), new Color(1f, 0.45f, 0.45f), 16, () =>
+            CreateMenuActionButton(cardObj.transform, "BtnCancelMatchmaking", AegisLocalization.T("HỦY TÌM TRẬN", "CANCEL QUEUE"), new Vector2(142f, -184f), new Vector2(256f, 46f), new Color(0.28f, 0.08f, 0.08f, 0.95f), new Color(1f, 0.45f, 0.45f), 16, () =>
             {
                 if (OnlineMultiplayerManager.Instance != null) OnlineMultiplayerManager.Instance.CancelRandomMatchmaking();
                 if (LichessBridge.Instance != null) LichessBridge.Instance.CancelMatch();
