@@ -5195,6 +5195,7 @@ namespace MechChess.UI
         private void NextTutorialPage()
         {
             int total = TutorialRepository.GetPageCount(_selectedTutorialTab);
+            Debug.Log($"[Tutorial] NextTutorialPage clicked: tab={_selectedTutorialTab}, page={_currentTutorialPage}/{total}");
             if (_currentTutorialPage < total - 1)
             {
                 AegisAudioManager.PlayButtonClick();
@@ -5328,6 +5329,7 @@ namespace MechChess.UI
 
             if (_tutorialBtnNext != null && _tutorialBtnNextTxt != null)
             {
+                _tutorialBtnNext.interactable = true;
                 bool isLastPage = (_currentTutorialPage == total - 1);
                 bool hasNextTab = ((int)_selectedTutorialTab < 3);
 
