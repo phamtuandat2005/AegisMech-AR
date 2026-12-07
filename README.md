@@ -1,6 +1,6 @@
 # ⚔️ AegisMech AR (3D Mech AR Chess)
 
-**AegisMech AR** là game cờ vua chiến thuật 3D/AR phát triển trên **Unity 6000.3.20f1 LTS (URP)**, kết hợp tạo hình quân cờ cơ khí 3D hoàn toàn bằng mã C# (*Procedural Mesh*), luật cờ vua chuẩn FIDE, thi đấu trực tuyến thời gian thực qua **FastAPI + WebSocket (Render.com)** & **Lichess.org**, cơ sở dữ liệu **Supabase PostgreSQL**, AI **Minimax / MobileNetV3 (PyTorch)** và đồng bộ IoT **Adafruit IO**.
+**AegisMech AR** là game cờ vua chiến thuật 3D/AR phát triển trên **Unity 6000.3.20f1 LTS (URP)**, kết hợp mô hình quân cờ cơ khí 3D + tạo hình *Procedural Mesh* bằng C#, bộ luật cờ vua chuẩn FIDE, thi đấu trực tuyến thời gian thực qua **FastAPI + WebSocket (Render.com)** song song với **Lichess.org Board API**, cơ sở dữ liệu **Supabase PostgreSQL**, AI **Minimax / PyTorch MobileNetV3** và đồng bộ IoT **Adafruit IO**.
 
 [![Unity](https://img.shields.io/badge/Unity-6000.3.20f1%20LTS-black?logo=unity)](https://unity.com/)
 [![Render](https://img.shields.io/badge/Backend-Render.com%20(FastAPI%20%2B%20WSS)-46E3B7?logo=render&logoColor=white)](https://aegismech-ar.onrender.com)
@@ -12,52 +12,59 @@
 ---
 
 ## 📑 Mục lục
-1. [Hạ tầng Cloud đang hoạt động](#1-hạ-tầng-cloud-đang-hoạt-động)
+1. [Hạ tầng Cloud & Dịch vụ đang chạy](#1-hạ-tầng-cloud--dịch-vụ-đang-chạy)
 2. [Tính năng chính đã triển khai](#2-tính-năng-chính-đã-triển-khai)
 3. [Kiến trúc hệ thống](#3-kiến-trúc-hệ-thống)
 4. [Cấu trúc thư mục thực tế](#4-cấu-trúc-thư-mục-thực-tế)
-5. [Giao thức API & WebSocket](#5-giao-thức-api--websocket)
-6. [Hướng dẫn cài đặt & chạy](#6-hướng-dẫn-cài-đặt--chạy)
+5. [Tài liệu API & Giao thức WebSocket](#5-tài-liệu-api--giao-thức-websocket)
+6. [Hướng dẫn cài đặt, chạy & đóng gói Release](#6-hướng-dẫn-cài-đặt-chạy--đóng-gói-release)
 7. [Kiểm thử (Tests)](#7-kiểm-thử-tests)
 
 ---
 
-## 1. Hạ tầng Cloud đang hoạt động
+## 1. Hạ tầng Cloud & Dịch vụ đang chạy
 
-Client Unity kết nối trực tiếp tới backend đóng gói Docker trên Render.com:
-
-- **HTTP API Base URL:** `https://aegismech-ar.onrender.com`
+- **API Base URL (Render.com):** `https://aegismech-ar.onrender.com`
 - **WebSocket Gateway:** `wss://aegismech-ar.onrender.com`
-- **Healthcheck:** `GET https://aegismech-ar.onrender.com/health`
-- **Swagger UI:** `https://aegismech-ar.onrender.com/docs`
-- **Chơi trên Web (`web_play.html`):** Backend phục vụ giao diện web tối giản để ghép trận chéo giữa trình duyệt và Unity.
-- **Cơ sở dữ liệu:** Supabase PostgreSQL (qua SQLAlchemy 2.0 Async + `asyncpg`), tự động fallback sang SQLite (`mech_chess.db`) nếu chạy cục bộ offline.
-- **IoT Telemetry:** Adafruit IO (`turn-counter`, `ai-confidence`, `board-status`, `last-move`, `remote-command`) đọc khóa từ `adafruit_key.txt` (không commit lên Git).
+- **Healthcheck:** [`GET https://aegismech-ar.onrender.com/health`](https://aegismech-ar.onrender.com/health)
+- **Swagger UI:** [`https://aegismech-ar.onrender.com/docs`](https://aegismech-ar.onrender.com/docs)
+- **Web Play Deck:** [`https://aegismech-ar.onrender.com/play`](https://aegismech-ar.onrender.com/play) — giao diện web phục vụ chơi trực tuyến chéo với Unity.
+- **Cơ sở dữ liệu:** Supabase PostgreSQL (SQLAlchemy 2.0 Async + `asyncpg`), tự động fallback sang SQLite cục bộ (`mech_chess.db`) khi chạy offline.
+- **Lichess Bridge:** Tự đồng bộ token từ `.env.local` (Editor/local), `Resources/lichess_bridge_key` (nếu đóng gói nội bộ) hoặc từ backend `GET /api/lichess/bridge-config` (đọc biến môi trường `LICHESS_TOKEN` trên Render).
+- **IoT Telemetry:** Adafruit IO (`turn-counter`, `ai-confidence`, `board-status`, `last-move`, `remote-command`), đọc khóa từ `adafruit_key.txt` (không commit lên Git).
 
 ---
 
 ## 2. Tính năng chính đã triển khai
 
-### 🎮 Gameplay & Đồ họa 3D/AR
-- **100% Procedural 3D Mechs (`ProceduralMechFactory.cs`, `MechPieceAnimator.cs`):** Tự dựng 6 loại quân cờ cơ khí và bàn cờ 3D trong C# bằng vật liệu URP; có hiệu ứng tấn công/ăn quân, rung giật EMP và bỏ qua animation khi chạm nhanh.
-- **Luật cờ vua chuẩn FIDE (`ChessBoard3DManager.cs`):** Di chuyển hợp lệ, kiểm tra chiếu/chiếu hết, nhập thành gần/xa (`O-O`, `O-O-O`), bắt tốt qua đường (*En Passant*), phong cấp quân (`Queen`/`Rook`/`Bishop`/`Knight`), hòa cờ (*Stalemate*, thiếu quân, luật 50 nước) và xuất/nhập chuỗi **FEN** + **PGN**.
-- **Hybrid AR & Webcam (`HybridARController.cs`):** Hỗ trợ bật/tắt AR Foundation (ARCore/ARKit) hoặc Webcam Fallback trong trận đấu để quét thẻ bài chiến thuật gửi về backend PyTorch MobileNetV3; tự động tắt camera khi rời trận.
-- **Minigame tích hợp:**
-  - **Săn Vàng / Gold Rush (`GestureRun/`):** Chế độ điều khiển bằng cử chỉ tay (Camera) kiếm vàng mua skin/bàn cờ/avatar.
-  - **Rune Ward Shatter (`Combat2D/`):** Minigame 2D tương tác vật lý khi ăn quân.
+### 🎮 5 Chế độ chơi chính (`MainMenu2D.cs`)
+1. **Đấu với máy (Vs Computer):** 4 cấp độ khó AI Minimax Alpha-Beta (kèm truy vấn backend `/api/ai-move` ở cấp cao), chọn phe Trắng/Đen và chọn thời gian thi đấu.
+2. **Đấu Online (Online Match):** Mở **Đấu Trường Online** gồm **2 lựa chọn**:
+   - **⚔️ Đấu Online (Ghép trận toàn cầu):** Quét **song song** hàng chờ trên **Aegis Server** và **Lichess.org** (`LichessBridge.cs`) mà người chơi không cần nhập API key/token; kèm nút **⚡ Ghép Nhanh (Đấu Ngay)** tự hiện sau 8 giây nếu hàng chờ chưa có người chơi thứ 2.
+   - **👥 Thách đấu bạn bè (Friend Duel):** Xem danh sách người chơi đang trực tuyến và gửi lời mời thách đấu trực tiếp theo tên tài khoản.
+3. **Hai người (Pass & Play):** Đấu luân phiên 2 người trên cùng một thiết bị.
+4. **Săn Vàng (Gold Rush — `GestureRun/`):** Minigame 2D điều khiển nhân vật bằng cử chỉ tay qua Camera (`HandTracker.cs` + mô hình ONNX trong `Resources/HandTracking/`) để kiếm vàng mua skin/bàn cờ/avatar.
+5. **Học cờ & Puzzle (Learn & Puzzles):** Luyện khai cuộc (như Phòng thủ Sicilian) và thế cờ chiến thuật.
 
-### 🌐 Đấu Online & Ghép trận (Aegis Server + Lichess.org)
-- **2 lựa chọn gọn trong Đấu Trường Online (`MainMenu2D.cs`):**
-  1. **⚔️ Đấu Online (Ghép trận toàn cầu):** Quét đồng thời người chơi trong game trên **Aegis Server** và kỳ thủ thật trên **Lichess.org** (`LichessBridge.cs`) mà người chơi không cần nhập API key/token; kèm nút **⚡ Ghép Nhanh (Đấu Ngay)** xuất hiện sau 8 giây nếu hàng chờ chưa có người chơi thứ 2.
-  2. **👥 Thách đấu bạn bè (Friend Duel):** Xem danh sách người chơi đang trực tuyến và mời đấu trực tiếp theo tên tài khoản.
-- **Đồng bộ phòng đấu chuẩn xác (`OnlineMultiplayerManager.cs`, `main.py`):**
-  - Xác thực JWT sau khi bắt tay WebSocket (`auth` frame), giữ kết nối bằng `ping`/`pong` mỗi 10 giây, tự động đánh thức Render Cold Start.
-  - Khóa đúng màu quân Trắng/Đen (`assigned_roles`), tự xoay góc nhìn bàn cờ cho người cầm quân Đen, đồng bộ nước đi kèm quân phong cấp (`q`/`r`/`b`/`n`), đầu hàng (`resign`), thoát trận và biểu cảm (`InGameEmoteManager.cs`).
+### ♟️ Bàn cờ 3D, Luật FIDE, AR & Minigame
+- **Quân cờ & Đấu trường 3D (`ProceduralMechFactory.cs`, `ChessBoard3DManager.cs`, `ArenaKit.cs`, `MapArenaManager.cs`, `SpiritBlossomArena.cs`):**
+  - Nạp mô hình `.glb` từ `Resources/Models/Mech/` (có fallback tạo hình *Procedural Mesh* 100% bằng C#), 4 chủ đề đấu trường (*Sakura / Spirit Blossom*, *Pantheon*, *Magma*, *Crystal*).
+  - Đã cấu hình `Universal Render Pipeline/Lit`, `Universal Render Pipeline/Unlit` và `Particles/Unlit` trong `ProjectSettings/GraphicsSettings.asset` (`Always Included Shaders`) kèm fallback shader an toàn để hiển thị đầy đủ trên bản Release APK Android.
+- **Hoạt ảnh chiến đấu (`MechPieceAnimator.cs`):** Đòn chém năng lượng, hiệu ứng ăn quân, rung giật EMP, hỗ trợ chạm nhanh để bỏ qua animation và Watchdog chống kẹt lượt.
+- **Bộ luật cờ vua chuẩn FIDE:** Chiếu, chiếu hết, nhập thành gần/xa (`O-O`, `O-O-O`), bắt tốt qua đường (*En Passant*), chọn quân phong cấp (`Queen`/`Rook`/`Bishop`/`Knight`), hòa cờ (*Stalemate*, thiếu quân, luật 50 nước), xuất/nhập **FEN** & **PGN**, hoàn tác, đầu hàng và xin hòa.
+- **Hybrid AR & Camera (`HybridARController.cs`, `MobileTouchInput.cs`):** Bật/tắt AR Foundation / Webcam ngay trong trận đấu, quét thẻ bài chiến thuật gửi về backend PyTorch MobileNetV3; tự động tắt camera khi hết trận; hỗ trợ chạm chọn, xoay 360° quán tính và pinch zoom trên cảm ứng.
+- **Minigame ăn quân (`CombatMinigame2D.cs`):** Minigame 2D *Rune Ward Shatter* sử dụng vật lý 2D.
 
-### 👤 Tài khoản, Hồ sơ & Giao diện
-- **Xác thực & Chống gian lận (`UserAccountManager.cs`, `security.py`):** Đăng nhập/Đăng ký Tài khoản + Mật khẩu hoặc đăng nhập nhanh Gmail, cấp JWT HS256, vé trận đấu HMAC, tính điểm Elo xếp hạng cho chế độ Online và lưu lịch sử đấu lên Supabase.
-- **Giao diện đa màn hình & Song ngữ (`MainMenu2D.cs`, `UIManager2D.cs`, `AegisLocalization.cs`):** Hỗ trợ chuyển đổi tức thì **Tiếng Việt / English**, Cửa hàng & Bộ sưu tập (Skin, Bàn cờ, Hiệu ứng, Avatar tròn), Lịch sử đấu có bộ lọc (Tất cả / Online / Đấu Máy), Phân tích ván đấu (`GameReview` + `chess_analyzer.py`), Bảng xếp hạng mùa, Hướng dẫn 20 trang (`TutorialDataModel.cs`) và Âm thanh/Nhạc nền tổng hợp (`AegisAudioManager.cs`, `AegisMusicManager.cs`).
-- **Khởi tạo tự động (`MechGameBootstrapper.cs`):** Bấm Play là tự dựng toàn bộ hệ thống quản lý, tối ưu tải lười (*lazy-load*) các modal phụ và bàn cờ 3D để vào màn hình Splash nhanh.
+### 🌐 Đồng bộ Online, Tài khoản & Tối ưu hiệu năng
+- **Mạng thời gian thực (`OnlineMultiplayerManager.cs`, `LichessBridge.cs`):**
+  - WebSocket theo phiên (`_lobbySessionId`, `_gameSessionId`) chống lỗi tự ngắt kết nối; xác thực JWT qua gói `auth` sau bắt tay; tự đánh thức Render Cold Start (chờ tới 45 giây); heartbeat `ping`/`pong` mỗi 10 giây.
+  - Khóa màu quân Trắng/Đen (`assigned_roles`), tự xoay camera theo phe Đen/Trắng, đồng bộ nước đi kèm quân phong cấp (`q`/`r`/`b`/`n`), đầu hàng (`resign`), thoát trận và biểu cảm (`InGameEmoteManager.cs`).
+  - Khi đấu Lichess, đồng bộ đồng hồ trực tiếp từ server (`wtime`/`btime` qua `UIManager2D.SyncExternalClocks`) và lọc ván cũ (`_ignoredExistingGameIds`).
+- **Tài khoản, Elo & Phân tích (`UserAccountManager.cs`, `security.py`, `chess_analyzer.py`):**
+  - Đăng nhập/đăng ký Tài khoản + Mật khẩu (PBKDF2), đăng nhập nhanh Gmail hoặc Google OAuth (`/api/auth/google/*`), JWT HS256, vé trận đấu HMAC, thống kê & lịch sử đấu có bộ lọc (*Tất cả / Online / Đấu Máy*), xem lại & phân tích ván đấu sau trận (`GameReview`).
+- **UI, Âm thanh & Tối ưu khởi động:**
+  - Giao diện đa màn hình, song ngữ **Tiếng Việt / English** (`AegisLocalization.cs`), Cửa hàng & Bộ sưu tập, Avatar tròn (`AvatarCatalog.cs`), Hướng dẫn 20 trang (`TutorialDataModel.cs`), Âm thanh/Nhạc nền đa tầng (`AegisAudioManager.cs`, `AegisMusicManager.cs`).
+  - Tối ưu tốc độ vào Play Mode: nén 9-slice 2× trong `ArcaneAssetLoader.cs`, lazy-load các modal phụ trong `MainMenu2D.cs`, và trì hoãn dựng bàn cờ 3D đến khi bắt đầu ván đấu (`ChessBoard3DManager.EnsureBoardBuilt`).
 
 ---
 
@@ -84,94 +91,114 @@ flowchart LR
 ```text
 AegisMech AR/
 ├── Assets/
-│   ├── Resources/                   # Texture UI, Audio, Font, Avatar
+│   ├── Resources/                   # Models/Mech, Models/Environment, ArenaAssets, Textures,
+│   │                                # HandTracking (.onnx), GestureRun, Audio, Fonts
 │   ├── Scenes/
 │   │   └── SampleScene.unity        # Scene chính (tự khởi tạo qua MechGameBootstrapper)
-│   └── Scripts/
-│       ├── MechGameBootstrapper.cs  # Runtime bootstrapper tự động gắn các manager
-│       ├── AR/                      # HybridARController (ARCore/ARKit & Webcam)
-│       ├── Chess3D/                 # ChessBoard3DManager, ChessPiece3D, ArenaBuilders, MapArenaManager...
-│       ├── Cloud/                   # AdafruitIOCloudConnector
-│       ├── Combat2D/                # CombatMinigame2D
-│       ├── Editor/                  # ChessRulesAuditTest, TutorialSystemAuditTest, MobileBuildConfigurator...
-│       ├── GestureRun/              # Minigame Săn Vàng điều khiển bằng cử chỉ tay
-│       ├── Mobile/                  # MobileTouchInput (chạm, xoay 360°, pinch zoom)
-│       ├── Multiplayer/             # UserAccountManager, OnlineMultiplayerManager, LichessBridge
-│       ├── ProceduralMech/          # ProceduralMechFactory, MechPieceAnimator, HologramStandeeBillboard
-│       └── UI/                      # MainMenu2D, UIManager2D, ArcaneAssetLoader, MedievalUIAssetLoader,
-│                                    # AvatarCatalog, AegisAudioManager, AegisMusicManager, AegisLocalization,
-│                                    # InGameEmoteManager, TutorialDataModel...
+│   ├── Scripts/
+│   │   ├── MechGameBootstrapper.cs  # [AfterSceneLoad] Tự động dựng GameController & các manager
+│   │   ├── AR/                      # HybridARController (AR Foundation & Webcam fallback)
+│   │   ├── Chess3D/                 # ChessBoard3DManager, ChessPiece3D, ArenaKit, ArenaBuilders,
+│   │   │                            # MapArenaManager, SpiritBlossomArena
+│   │   ├── Cloud/                   # AdafruitIOCloudConnector
+│   │   ├── Combat2D/                # CombatMinigame2D
+│   │   ├── Editor/                  # ChessRulesAuditTest, TutorialSystemAuditTest,
+│   │   │                            # MobileBuildConfigurator, UIKitImportRules, AegisUIBuilder...
+│   │   ├── GestureRun/              # GestureRunGame, HandTracker (minigame Săn Vàng)
+│   │   ├── Mobile/                  # MobileTouchInput
+│   │   ├── Multiplayer/             # UserAccountManager, OnlineMultiplayerManager, LichessBridge
+│   │   ├── ProceduralMech/          # ProceduralMechFactory, MechPieceAnimator, HologramStandeeBillboard
+│   │   └── UI/                      # MainMenu2D, UIManager2D, ArcaneAssetLoader, MedievalUIAssetLoader,
+│   │                                # AvatarCatalog, AegisAudioManager, AegisMusicManager,
+│   │                                # AegisLocalization, InGameEmoteManager, TutorialDataModel, UI/Aegis/*
+│   ├── Settings/                    # URP Pipeline & Build Profiles
+│   └── XR/                          # Cấu hình XR Plug-in Management / OpenXR
 ├── backend-ai-docker/
 │   ├── Dockerfile
 │   ├── docker-compose.yml
 │   ├── requirements.txt
 │   ├── start-backend.bat
-│   ├── tests/                       # Bộ test mạng, CRUD & bảo mật
+│   ├── alembic/                     # Database migrations
+│   ├── tests/                       # Bộ test mạng, CRUD, bảo mật & phân tích cờ
 │   └── app/
-│       ├── main.py                  # FastAPI REST + WebSocket Lobby/Chess + PyTorch MobileNetV3 + Minimax
-│       ├── presence.py              # Quản lý online, hàng đợi ghép trận Elo & lời mời thách đấu
+│       ├── main.py                  # FastAPI REST + WebSocket Lobby/Chess + MobileNetV3 + Minimax
+│       ├── presence.py              # Quản lý người chơi online, hàng đợi Elo & lời mời đấu
 │       ├── chess_analyzer.py        # Phân tích nước đi & độ chính xác sau trận
 │       ├── config.py                # Cấu hình môi trường & chuỗi kết nối DB
 │       ├── database.py              # SQLAlchemy Async Engine (Supabase / SQLite)
-│       ├── models.py                # Bảng players, player_stats, match_history
+│       ├── models.py                # ORM: players, player_stats, match_history
 │       ├── crud.py                  # Truy vấn tài khoản, Elo, bảng xếp hạng, lịch sử đấu
 │       ├── schemas.py               # Pydantic schemas
 │       ├── security.py              # JWT HS256, PBKDF2 password hash, HMAC match ticket, rate limiter
-│       └── web_play.html            # Giao diện chơi thử trực tiếp trên trình duyệt
+│       └── web_play.html            # Giao diện web chơi thử trực tiếp trên trình duyệt
+├── UIKit/                           # Dữ liệu 9-slice border cho UIKitImportRules
+├── docs/                            # Sơ đồ kiến trúc (system_architecture.svg)
 ├── Dockerfile                       # Dockerfile root cho Render.com
-├── render.yaml                      # Cấu hình deploy Render
+├── render.yaml                      # Cấu hình triển khai Render
 └── README.md
 ```
 
 ---
 
-## 5. Giao thức API & WebSocket
+## 5. Tài liệu API & Giao thức WebSocket
 
-### REST API chính (`backend-ai-docker/app/main.py`)
-- `GET /health` — Kiểm tra trạng thái server & uptime.
-- `POST /api/auth/login`, `POST /api/auth/register` — Đăng nhập / đăng ký tài khoản và cấp JWT Token.
-- `GET /api/player/profile`, `GET /api/player/stats`, `GET /api/player/history` — Lấy hồ sơ, Elo và lịch sử ván đấu.
-- `POST /api/match/start`, `POST /api/match/record` — Tạo vé HMAC cho ván đấu và ghi nhận kết quả, Elo, vàng, phân tích ván.
-- `GET /api/leaderboard`, `GET /api/players/online`, `GET /api/players/search` — Bảng xếp hạng và tìm kiếm người chơi.
-- `POST /api/ai-move`, `POST /api/recognize-card` — Nước đi AI Minimax và nhận diện thẻ bài PyTorch MobileNetV3.
+### REST API (`backend-ai-docker/app/main.py`)
+| Phương thức | Đường dẫn | Mô tả |
+| :---: | :--- | :--- |
+| `GET` | `/` , `/health` | Kiểm tra trạng thái container, Google OAuth & Lichess Bridge |
+| `GET` | `/api/lichess/bridge-config` | Trả cấu hình Lichess Bridge từ biến môi trường `LICHESS_TOKEN` cho client APK/PC |
+| `GET` | `/play` | Trang web chơi cờ trực tuyến chéo với Unity |
+| `POST` | `/api/recognize-card`, `/api/recognize-card-upload` | Nhận diện thẻ bài từ ảnh Base64/upload bằng PyTorch MobileNetV3 |
+| `POST` | `/api/ai-move` | Tính nước đi AI Minimax theo chuỗi FEN & độ sâu |
+| `POST` | `/api/auth/login` | Đăng nhập / đăng ký tài khoản hoặc Gmail, cấp JWT |
+| `GET`/`POST` | `/api/auth/google/login`, `/callback`, `/poll`, `/api/auth/google` | Luồng đăng nhập Google OAuth |
+| `GET` | `/api/player/profile`, `/api/player/stats`, `/api/player/history` | Hồ sơ người chơi, chỉ số Elo và lịch sử ván đấu |
+| `POST` | `/api/match/start`, `/api/match/record` | Tạo vé HMAC cho ván đấu và lưu kết quả, Elo, vàng, phân tích |
+| `POST`/`GET` | `/api/match/analyze`, `/api/match/{match_id}/analysis` | Phân tích độ chính xác từng nước đi sau ván |
+| `GET` | `/api/leaderboard`, `/api/players/online`, `/api/players/search`, `/api/matchmaking/status`, `/api/rooms` | Bảng xếp hạng, danh sách online, hàng chờ và phòng đấu |
 
 ### WebSocket thời gian thực
 - **Lobby (`/ws/lobby/{username}`):**
-  - Client gửi: `auth`, `find_match`, `cancel_match`, `invite_friend`, `respond_invite`, `ping`.
-  - Server phản hồi: `online_players`, `searching`, `match_found`, `friend_invite`, `duel_start`, `invite_declined`, `session_superseded`, `pong`.
+  - Client gửi: `auth` (`token`), `find_match` (`time_control`), `cancel_match`, `invite_friend` (`target_username`), `respond_invite` (`invite_id`, `from_username`, `room_id`, `accepted`), `ping`.
+  - Server gửi: `online_players`, `searching`, `match_found`, `friend_invite`, `duel_start`, `invite_declined`, `invite_error`, `session_superseded`, `pong`.
 - **Phòng đấu (`/ws/chess/{room_id}?role=white|black`):**
   - Client gửi: `move` (`from`, `to`, `promotion`, `notation`), `resign`, `emote`, `reset`, `ping`.
-  - Server phản hồi: `role_assigned`, `opponent_joined`, `opponent_move`, `opponent_resigned`, `opponent_emote`, `opponent_disconnected`, `game_reset`, `pong`.
+  - Server gửi: `role_assigned`, `opponent_joined`, `opponent_move`, `opponent_resigned`, `opponent_emote`, `opponent_disconnected`, `game_reset`, `pong`.
 
 ---
 
-## 6. Hướng dẫn cài đặt & chạy
+## 6. Hướng dẫn cài đặt, chạy & đóng gói Release
 
-> **Lưu ý Git LFS:** Dự án dùng Git LFS (`.gitattributes`) cho asset ảnh/âm thanh. Sau khi clone, chạy `git lfs pull` để tải đầy đủ tài nguyên.
+> **Lưu ý Git LFS:** Dự án sử dụng Git LFS (`.gitattributes`) cho model/texture/audio. Sau khi clone, chạy `git lfs pull` để tải đủ tài nguyên nhị phân.
 
-### Chạy trên Unity Editor
-1. Mở thư mục dự án bằng **Unity 6000.3.20f1 LTS**.
+### A. Chạy trên Unity Editor
+1. Mở project bằng **Unity 6000.3.20f1 LTS**.
 2. Mở `Assets/Scenes/SampleScene.unity` và nhấn **Play (▶)**.
-3. Mặc định client kết nối tới `wss://aegismech-ar.onrender.com`. Nếu muốn bật ghép Lichess tự động ở local, đặt Personal Token (`board:play`) vào file `.env.local` ở thư mục gốc (file này không được commit lên Git).
-4. Nếu dùng Adafruit IO, đặt Active Key vào `adafruit_key.txt` ở thư mục gốc.
+3. *(Tùy chọn local)* Đặt Lichess Personal Token (`lip_...`, quyền `board:play`) vào `.env.local` và Adafruit Active Key vào `adafruit_key.txt` ở thư mục gốc (cả hai không commit lên Git).
 
-### Chạy Backend cục bộ (tùy chọn phát triển)
+### B. Đóng gói Android APK (Release)
+1. Trong Unity Editor:
+   - Cách nhanh: chọn menu **`MechChess` → `Build Android APK (1-Click)`** (tự chuyển về **Android** chuẩn, bật `IL2CPP`, `ARM64`, `Min API 26`, nén `LZ4HC`, xuất ra `Builds/Android/MechChessAR.apk`).
+   - Hoặc qua **`File` → `Build Profiles`**: chọn **`Android™`** ở cột Platforms bên trái → **Switch Profile** (không dùng `Android XR`), chọn `Compression Method: LZ4HC` rồi bấm **Build**.
+2. Để APK trên điện thoại ghép được người chơi **Lichess.org** tự động như trong Editor: thêm biến môi trường **`LICHESS_TOKEN`** (`lip_...`) trên **Render Dashboard** của service `aegismech-ar`.
+
+### C. Đóng gói Windows (.exe)
+Vào **`File` → `Build Profiles`** → chọn **Windows** → kiểm tra `SampleScene.unity` đã tick → tắt *Development Build* → bấm **Build**.
+
+### D. Chạy Backend cục bộ (tùy chọn phát triển)
 ```bash
 cd backend-ai-docker
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-Hoặc chạy `start-backend.bat` / `docker-compose up --build`.
-
-### Build Android APK
-Trong Unity Editor: menu **`MechChess` -> `Configure Android Build`** rồi **`MechChess` -> `Build Android APK (1-Click)`**.
+Hoặc dùng `start-backend.bat` / `docker-compose up --build`.
 
 ---
 
 ## 7. Kiểm thử (Tests)
 
 - **Unity Editor:**
-  - `Assets/Scripts/Editor/ChessRulesAuditTest.cs` — Kiểm thử luật cờ FIDE (tốt, nhập thành, en passant, phong cấp, chiếu/chiếu bí, stalemate, watchdog).
-  - `Assets/Scripts/Editor/TutorialSystemAuditTest.cs` — Kiểm thử dữ liệu 20 trang hướng dẫn và bản địa hóa.
+  - `Assets/Scripts/Editor/ChessRulesAuditTest.cs` — Kiểm thử luật cờ FIDE (tốt, nhập thành, en passant, phong cấp, chiếu/chiếu hết, stalemate, click/skip/watchdog).
+  - `Assets/Scripts/Editor/TutorialSystemAuditTest.cs` — Kiểm thử 4 tab, 20 trang hướng dẫn và song ngữ.
 - **Backend (`backend-ai-docker/tests/`):**
   - `test_database_crud.py`, `test_security_hardening.py`, `test_live_network_and_ws.py`, `test_chess_analyzer.py`.
