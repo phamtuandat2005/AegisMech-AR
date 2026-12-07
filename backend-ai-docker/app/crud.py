@@ -279,6 +279,9 @@ def format_profile_response(player: Player) -> PlayerProfileResponse:
     win_rate = stats.win_rate if stats else 0.0
 
     max_exp = max(100, player.level * 100)
+    la = getattr(player, "lichess_account", None)
+    lichess_connected = bool(la is not None and la.token_status == "active")
+    lichess_username = la.lichess_username if lichess_connected else None
 
     return PlayerProfileResponse(
         id=str(player.id),
@@ -297,7 +300,9 @@ def format_profile_response(player: Player) -> PlayerProfileResponse:
         losses=losses,
         draws=draws,
         win_rate=win_rate,
-        created_at=player.created_at.strftime("%Y-%m-%d %H:%M:%S") if player.created_at else ""
+        created_at=player.created_at.strftime("%Y-%m-%d %H:%M:%S") if player.created_at else "",
+        lichess_connected=lichess_connected,
+        lichess_username=lichess_username
     )
 
 async def get_match_history_list(

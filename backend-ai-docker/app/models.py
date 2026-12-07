@@ -68,6 +68,9 @@ class Player(Base):
     matches: Mapped[List["MatchHistory"]] = relationship(
         "MatchHistory", back_populates="player", cascade="all, delete-orphan", order_by="desc(MatchHistory.ended_at)", lazy="selectin"
     )
+    lichess_account: Mapped[Optional["LichessAccount"]] = relationship(
+        "LichessAccount", back_populates="player", uselist=False, cascade="all, delete-orphan", lazy="selectin"
+    )
 
     def __repr__(self) -> str:
         return f"<Player(username='{self.username}', level={self.level})>"
@@ -174,3 +177,87 @@ class MatchHistory(Base):
 
     def __repr__(self) -> str:
         return f"<MatchHistory(code='{self.match_code}', result='{self.result}', vs='{self.opponent_name}')>"
+
+
+class LichessAccount(Base):
+    __tablename__ = "lichess_accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    player_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("players.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    lichess_user_id: Mapped[str] = mapped_column(
+        String(100), unique=True, index=True, nullable=False
+    )
+    lichess_username: Mapped[str] = mapped_column(
+        String(100), nullable=False
+    )
+    encrypted_access_token: Mapped[str] = mapped_column(
+        Text, nullable=False
+    )
+    scope: Mapped[str] = mapped_column(
+        String(255), default="board:play challenge:read challenge:write", nullable=False
+    )
+    token_status: Mapped[str] = mapped_column(
+        String(32), default="active", nullable=False
+    )
+    rapid_rating: Mapped[int] = mapped_column(
+        Integer, default=1500, nullable=False
+    )
+    blitz_rating: Mapped[int] = mapped_column(
+        Integer, default=1500, nullable=False
+    )
+    classical_rating: Mapped[int] = mapped_column(
+        Integer, default=1500, nullable=False
+    )
+    linked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    player: Mapped["Player"] = relationship("Player", back_populates="lichess_account")
+
+    def __repr__(self) -> str:
+        return f"<LichessAccount(lichess_user_id='{self.lichess_user_id}', status='{self.token_status}')>"
+
+
+class LichessOAuthState(Base):
+    __tablename__ = "lichess_oauth_states"
+
+    state: Mapped[str] = mapped_column(
+        String(128), primary_key=True
+    )
+    player_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("players.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    code_verifier: Mapped[str] = mapped_column(
+        String(256), nullable=False
+    )
+    redirect_uri: Mapped[str] = mapped_column(
+        String(512), nullable=False
+    )
+    deep_link_uri: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending", nullable=False
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"<LichessOAuthState(status='{self.status}', player_id='{self.player_id}')>"

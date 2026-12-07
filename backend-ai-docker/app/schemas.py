@@ -31,6 +31,8 @@ class PlayerProfileResponse(BaseModel):
     draws: int
     win_rate: float
     created_at: str
+    lichess_connected: bool = False
+    lichess_username: Optional[str] = None
 
 class LoginResponse(BaseModel):
     success: bool
@@ -168,3 +170,59 @@ class GameAnalysisResponse(BaseModel):
     black_stats: Dict[str, int]
     final_fen: str
     moves: List[MoveAnalysisItem]
+
+
+# =============================================================================
+# LICHESS OAUTH2 PKCE & PLAYER MATCHMAKING SCHEMAS
+# =============================================================================
+class LichessOAuthStartRequest(BaseModel):
+    deep_link_uri: Optional[str] = Field(None, description="Optional mobile/desktop deep link URI to redirect back to Unity")
+
+
+class LichessOAuthStartResponse(BaseModel):
+    success: bool
+    authorize_url: str
+    signup_url: str
+    state: str
+    expires_in: int
+
+
+class LichessAccountResponse(BaseModel):
+    connected: bool
+    requires_reauth: bool = False
+    lichess_user_id: Optional[str] = None
+    lichess_username: Optional[str] = None
+    rapid_rating: int = 1500
+    blitz_rating: int = 1500
+    classical_rating: int = 1500
+    scope: Optional[str] = None
+    token_status: str = "not_linked"
+    linked_at: Optional[str] = None
+
+
+class LichessOAuthStatusResponse(BaseModel):
+    status: str  # "pending", "completed", "cancelled", "failed", "expired"
+    message: Optional[str] = None
+    account: Optional[LichessAccountResponse] = None
+
+
+class LichessVerifyResponse(BaseModel):
+    success: bool
+    requires_reauth: bool = False
+    message: str
+    account: Optional[LichessAccountResponse] = None
+
+
+class LichessSeekRequest(BaseModel):
+    time: int = Field(10, ge=1, le=180, description="Base clock minutes")
+    increment: int = Field(0, ge=0, le=180, description="Increment seconds")
+    rated: bool = Field(True, description="Whether the game is rated")
+    use_rating_range: bool = Field(True, description="Use player's actual Lichess rating for +/- range")
+    rating_spread: int = Field(250, ge=50, le=1000, description="Elo spread around player's Lichess rating")
+
+
+class LichessChallengeRequest(BaseModel):
+    time: int = Field(10, ge=1, le=180)
+    increment: int = Field(0, ge=0, le=180)
+    rated: bool = Field(False)
+    ai_level: int = Field(3, ge=1, le=8)

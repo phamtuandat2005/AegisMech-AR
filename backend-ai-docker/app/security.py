@@ -29,8 +29,11 @@ from app.config import (
     JWT_SECRET_KEY,
     JWT_ALGORITHM,
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES,
-    APP_ENV
+    APP_ENV,
+    LICHESS_TOKEN_ENCRYPTION_KEY
 )
+import base64
+from cryptography.fernet import Fernet, InvalidToken
 from app.models import Player
 from app.database import get_db
 
@@ -130,10 +133,11 @@ async def get_current_player(
 
     payload = decode_access_token(credentials.credentials)
     username = payload.get("sub") or payload.get("username")
-    if not username:
+    token_player_id = payload.get("player_id")
+    if not username or token_player_id == "offline-session":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token không chứa định danh người chơi hợp lệ!",
+            detail="Token không chứa định danh người chơi hợp lệ hoặc là phiên ngoại tuyến!",
             headers={"WWW-Authenticate": "Bearer"}
         )
 
@@ -147,6 +151,18 @@ async def get_current_player(
             detail=f"Tài khoản người chơi '{username}' không tồn tại hoặc đã bị khóa!",
             headers={"WWW-Authenticate": "Bearer"}
         )
+
+    if token_player_id:
+        try:
+            claimed_uuid = uuid.UUID(str(token_player_id))
+            if player.id != claimed_uuid:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Định danh phiên đăng nhập không khớp với tài khoản!",
+                    headers={"WWW-Authenticate": "Bearer"}
+                )
+        except ValueError:
+            pass
 
     return player
 
@@ -369,3 +385,51 @@ def mask_email(email: str) -> str:
     else:
         masked_user = f"{user[0]}***{user[-1]}"
     return f"{masked_user}@{domain}"
+
+
+# ---------------------------------------------------------------------------
+# 5. Lichess OAuth2 PKCE & Token Encryption Helpers
+# ---------------------------------------------------------------------------
+def _get_lichess_fernet() -> Fernet:
+    """
+    Returns a Fernet cipher derived from LICHESS_TOKEN_ENCRYPTION_KEY (or JWT_SECRET_KEY in dev).
+    Never logs or exposes raw key material.
+    """
+    raw_key = LICHESS_TOKEN_ENCRYPTION_KEY
+    if not raw_key:
+        if APP_ENV.lower() == "production":
+            raise RuntimeError("LICHESS_TOKEN_ENCRYPTION_KEY environment variable is required in production.")
+        logger.warning("[Security] LICHESS_TOKEN_ENCRYPTION_KEY is not set; using JWT_SECRET_KEY-derived key for development.")
+        raw_key = f"dev-lichess-enc:{JWT_SECRET_KEY}"
+
+    digest = hashlib.sha256(raw_key.encode("utf-8")).digest()
+    fernet_key = base64.urlsafe_b64encode(digest)
+    return Fernet(fernet_key)
+
+
+def encrypt_lichess_token(plaintext_token: str) -> str:
+    if not plaintext_token:
+        return ""
+    f = _get_lichess_fernet()
+    return f.encrypt(plaintext_token.encode("utf-8")).decode("ascii")
+
+
+def decrypt_lichess_token(encrypted_token: str) -> str:
+    if not encrypted_token:
+        return ""
+    f = _get_lichess_fernet()
+    try:
+        return f.decrypt(encrypted_token.encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        logger.warning("[Security] Failed to decrypt stored Lichess token (invalid key or corrupted ciphertext).")
+        return ""
+
+
+def generate_pkce_pair() -> Tuple[str, str]:
+    """
+    Generates a RFC 7636 PKCE (code_verifier, code_challenge) pair using S256.
+    """
+    code_verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return code_verifier, code_challenge

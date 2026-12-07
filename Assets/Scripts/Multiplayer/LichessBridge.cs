@@ -74,12 +74,71 @@ namespace MechChess.Multiplayer
         public int rating = 1500;
     }
 
+    public enum LichessLinkStatus
+    {
+        NotLinked = 0,
+        Linking = 1,
+        Connected = 2,
+        Failed = 3
+    }
+
+    [Serializable]
+    public class LichessOAuthStartResponse
+    {
+        public bool success;
+        public string authorize_url;
+        public string signup_url;
+        public string state;
+        public int expires_in;
+    }
+
+    [Serializable]
+    public class LichessBackendAccountResponse
+    {
+        public bool connected;
+        public bool requires_reauth;
+        public string lichess_user_id;
+        public string lichess_username;
+        public int rapid_rating = 1500;
+        public int blitz_rating = 1500;
+        public int classical_rating = 1500;
+        public string scope;
+        public string token_status;
+        public string linked_at;
+    }
+
+    [Serializable]
+    public class LichessVerifyResponse
+    {
+        public bool success;
+        public bool requires_reauth;
+        public string message;
+        public LichessBackendAccountResponse account;
+    }
+
+    [Serializable]
+    public class LichessOAuthStatusResponse
+    {
+        public string status;
+        public string message;
+        public LichessBackendAccountResponse account;
+    }
+
+    [Serializable]
+    public class LichessSeekProxyResponse
+    {
+        public bool ok;
+        public int status_code;
+        public string body;
+        public int used_rating;
+        public string rating_range;
+    }
+
     /// <summary>
     /// Lichess Online Bridge for AegisMech AR:
-    /// Connects the 3D Mech AR board directly to real human players on Lichess.org via the official Lichess Board API.
-    /// - Auto-bootstraps at runtime so LichessBridge.Instance is always ready in every scene.
-    /// - Supports Rapid human matchmaking (10+0, 15+10), direct Lichess username challenges, and Stockfish challenges.
-    /// - Synchronizes ply-by-ply UCI moves (including castling, en passant, promotion) and live server clocks.
+    /// Connects the 3D Mech AR board to real human players on Lichess.org via the AegisMech backend OAuth2 PKCE proxy.
+    /// - Never stores or distributes Lichess access tokens on the client / APK.
+    /// - Uses per-player OAuth2 PKCE tokens encrypted at rest on the backend.
     /// </summary>
     public class LichessBridge : MonoBehaviour
     {
@@ -123,8 +182,7 @@ namespace MechChess.Multiplayer
 
         private const string PrefsKeyLichessToken = "MECH_LICHESS_TOKEN_SEC";
         private const string PrefsKeyLichessTokenLegacy = "MECH_LICHESS_TOKEN";
-        private const string LichessApiBase = "https://lichess.org/api";
-        private static readonly byte[] ObfKey = Encoding.UTF8.GetBytes("AegisMechAR_SecKey_2026");
+        private const string DeepLinkCallbackUri = "aegismech://lichess-callback";
 
         [Header("State")]
         public bool IsInLichessMatch { get; private set; } = false;
@@ -138,10 +196,18 @@ namespace MechChess.Multiplayer
         public int LastMoveCount => _lastMoveCount;
 
         [Header("Linked Account")]
+        public LichessLinkStatus LinkStatus { get; private set; } = LichessLinkStatus.NotLinked;
         public string LinkedUsername { get; private set; } = "";
         public int LinkedElo { get; private set; } = 1500;
+        public int LinkedRapidRating { get; private set; } = 1500;
+        public int LinkedBlitzRating { get; private set; } = 1500;
+        public int LinkedClassicalRating { get; private set; } = 1500;
+        public bool RequiresReauth { get; private set; } = false;
+        public string LastLinkError { get; private set; } = "";
         public bool IsProfileLoaded { get; private set; } = false;
+        public bool IsOAuthInProgress => LinkStatus == LichessLinkStatus.Linking;
         public event Action<bool, string, int> OnAccountProfileUpdated; // success, username, elo
+        public event Action<LichessLinkStatus, string> OnLinkStatusChanged; // status, message
 
         public event Action<string, int, bool> OnGameStarted; // oppName, oppElo, isWhite
         public event Action<string, string> OnOpponentMoved;   // uciMove, san
@@ -151,6 +217,13 @@ namespace MechChess.Multiplayer
         private Coroutine _pollGameCoroutine;
         private Coroutine _streamCoroutine;
         private Coroutine _seekHttpCoroutine;
+        private Coroutine _oauthPollCoroutine;
+        private string _pendingOAuthState = "";
+        private string _pendingAuthorizeUrl = "";
+        private Action<bool, string> _pendingOAuthCallback;
+        private bool _isCheckingOAuthStatus = false;
+        private float _rateLimitUntil = 0f;
+        private readonly StringBuilder _streamLineBuffer = new StringBuilder();
 
         private UnityWebRequest _activeSeekRequest;
         private UnityWebRequest _activeStreamRequest;
@@ -167,15 +240,16 @@ namespace MechChess.Multiplayer
             {
                 _instance = this;
                 DontDestroyOnLoad(gameObject);
-                SyncLocalEnvTokenIfPresent();
+                PurgeLegacyClientTokens();
+                Application.deepLinkActivated += OnDeepLinkActivated;
+                if (!string.IsNullOrEmpty(Application.absoluteURL))
+                {
+                    OnDeepLinkActivated(Application.absoluteURL);
+                }
 
-                if (HasToken)
+                if (HasAegisAuth())
                 {
                     FetchAccountProfile();
-                }
-                else
-                {
-                    StartCoroutine(FetchBridgeTokenFromServerCoroutine());
                 }
             }
             else if (_instance != this)
@@ -184,233 +258,451 @@ namespace MechChess.Multiplayer
             }
         }
 
-        private void SyncLocalEnvTokenIfPresent()
+        private void OnDestroy()
+        {
+            if (_instance == this)
+            {
+                Application.deepLinkActivated -= OnDeepLinkActivated;
+            }
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus && LinkStatus == LichessLinkStatus.Linking && !string.IsNullOrEmpty(_pendingOAuthState))
+            {
+                StartCoroutine(CheckOAuthStatusOnceRoutine(_pendingOAuthState));
+            }
+        }
+
+        private void OnDeepLinkActivated(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("aegismech://lichess-callback", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            Debug.Log("[LichessOAuth] Received deep link callback from browser.");
+            string stateParam = ExtractQueryParam(url, "state");
+            if (!string.IsNullOrEmpty(stateParam))
+            {
+                _pendingOAuthState = stateParam;
+            }
+            if (!string.IsNullOrEmpty(_pendingOAuthState))
+            {
+                StartCoroutine(CheckOAuthStatusOnceRoutine(_pendingOAuthState));
+            }
+        }
+
+        private static string ExtractQueryParam(string url, string key)
+        {
+            int q = url.IndexOf('?');
+            if (q < 0) return "";
+            string query = url.Substring(q + 1);
+            foreach (string part in query.Split('&'))
+            {
+                string[] kv = part.Split('=');
+                if (kv.Length == 2 && string.Equals(kv[0], key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return UnityWebRequest.UnEscapeURL(kv[1]);
+                }
+            }
+            return "";
+        }
+
+        private void PurgeLegacyClientTokens()
         {
             try
             {
-                string localPath = Path.Combine(Application.dataPath, "..", ".env.local");
-                if (File.Exists(localPath))
+                bool changed = false;
+                if (PlayerPrefs.HasKey(PrefsKeyLichessToken))
                 {
-                    string raw = File.ReadAllText(localPath);
-                    string extracted = ExtractLipToken(raw);
-                    if (!string.IsNullOrEmpty(extracted))
-                    {
-                        SaveTokenInternal(extracted, fetchProfile: false);
-                        Debug.Log("[Lichess] Local token synced from .env.local.");
-                        return;
-                    }
+                    PlayerPrefs.DeleteKey(PrefsKeyLichessToken);
+                    changed = true;
                 }
-
-                TextAsset bundled = Resources.Load<TextAsset>("lichess_bridge_key");
-                if (bundled != null)
+                if (PlayerPrefs.HasKey(PrefsKeyLichessTokenLegacy))
                 {
-                    string extracted = ExtractLipToken(bundled.text);
-                    if (!string.IsNullOrEmpty(extracted))
-                    {
-                        SaveTokenInternal(extracted, fetchProfile: false);
-                        Debug.Log("[Lichess] Token synced from bundled Resources/lichess_bridge_key.");
-                    }
+                    PlayerPrefs.DeleteKey(PrefsKeyLichessTokenLegacy);
+                    changed = true;
                 }
+                if (changed) PlayerPrefs.Save();
             }
             catch { }
         }
 
-        private IEnumerator FetchBridgeTokenFromServerCoroutine()
+        private static string GetBackendBaseUrl()
         {
+            if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.backendApiBaseUrl))
+            {
+                return UserAccountManager.Instance.backendApiBaseUrl.TrimEnd('/');
+            }
             string host = OnlineMultiplayerManager.GetCurrentServerHost();
-            if (string.IsNullOrEmpty(host)) yield break;
-
+            if (string.IsNullOrEmpty(host)) return "https://aegismech-ar.onrender.com";
             string scheme = (host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.0.0.1"))
                 ? "http://" : "https://";
-            string url = $"{scheme}{host}/api/lichess/bridge-config";
+            return $"{scheme}{host}".TrimEnd('/');
+        }
 
-            using (UnityWebRequest req = UnityWebRequest.Get(url))
+        private static string GetAegisJwt()
+        {
+            return UserAccountManager.Instance != null ? (UserAccountManager.Instance.AuthToken ?? "").Trim() : "";
+        }
+
+        private static bool HasAegisAuth()
+        {
+            return UserAccountManager.Instance != null
+                && UserAccountManager.Instance.IsLoggedIn
+                && !string.IsNullOrEmpty(GetAegisJwt());
+        }
+
+        public void ResetLocalSessionState()
+        {
+            CancelPendingOAuth(notify: false);
+            AbortPendingSeekHttp();
+            AbortGameStreamHttp();
+            IsInLichessMatch = false;
+            ActiveGameId = "";
+            LinkedUsername = "";
+            LinkedElo = 1500;
+            LinkedRapidRating = 1500;
+            LinkedBlitzRating = 1500;
+            LinkedClassicalRating = 1500;
+            LastLinkError = "";
+            IsProfileLoaded = false;
+            SetLinkStatus(LichessLinkStatus.NotLinked, "");
+            OnAccountProfileUpdated?.Invoke(false, "", 1500);
+        }
+
+        private void SetLinkStatus(LichessLinkStatus newStatus, string message)
+        {
+            LinkStatus = newStatus;
+            LastLinkError = (newStatus == LichessLinkStatus.Failed) ? (message ?? "") : "";
+            OnLinkStatusChanged?.Invoke(newStatus, message ?? "");
+        }
+
+        public void StartLichessOAuth(bool openSignupPage = false, Action<bool, string> onComplete = null)
+        {
+            if (!HasAegisAuth())
             {
-                req.timeout = 45; // Tolerate Render Free cold start
+                string msg = AegisLocalization.T(
+                    "Vui lòng đăng nhập tài khoản AegisMech trước khi liên kết Lichess.",
+                    "Please sign in to your AegisMech account before linking Lichess."
+                );
+                SetLinkStatus(LichessLinkStatus.Failed, msg);
+                onComplete?.Invoke(false, msg);
+                return;
+            }
+
+            CancelPendingOAuth(notify: false);
+            _pendingOAuthCallback = onComplete;
+            SetLinkStatus(LichessLinkStatus.Linking, AegisLocalization.T(
+                "Đang khởi tạo phiên OAuth2 PKCE với Lichess...",
+                "Initializing Lichess OAuth2 PKCE session..."
+            ));
+            StartCoroutine(StartOAuthCoroutine(openSignupPage));
+        }
+
+        public void OpenPendingAuthorizeUrl()
+        {
+            if (!string.IsNullOrEmpty(_pendingAuthorizeUrl))
+            {
+                Application.OpenURL(_pendingAuthorizeUrl);
+            }
+            else
+            {
+                StartLichessOAuth(openSignupPage: false, onComplete: _pendingOAuthCallback);
+            }
+        }
+
+        public void CancelPendingOAuth(bool notify = true)
+        {
+            if (_oauthPollCoroutine != null)
+            {
+                StopCoroutine(_oauthPollCoroutine);
+                _oauthPollCoroutine = null;
+            }
+            _pendingOAuthState = "";
+            _pendingAuthorizeUrl = "";
+            var cb = _pendingOAuthCallback;
+            _pendingOAuthCallback = null;
+
+            if (LinkStatus == LichessLinkStatus.Linking)
+            {
+                string msg = AegisLocalization.T(
+                    "Đã hủy liên kết Lichess. Bạn có thể tiếp tục liên kết lại bất cứ lúc nào.",
+                    "Lichess linking cancelled. You can resume linking anytime."
+                );
+                SetLinkStatus(IsProfileLoaded ? LichessLinkStatus.Connected : LichessLinkStatus.NotLinked, msg);
+                if (notify) cb?.Invoke(false, msg);
+            }
+        }
+
+        private IEnumerator StartOAuthCoroutine(bool openSignupPage)
+        {
+            string url = $"{GetBackendBaseUrl()}/api/lichess/oauth/start";
+            string dlUri = Application.isMobilePlatform ? DeepLinkCallbackUri : "";
+            string safeDl = dlUri.Replace("\"", "\\\"");
+            byte[] bodyRaw = Encoding.UTF8.GetBytes($"{{\"deep_link_uri\":\"{safeDl}\"}}");
+
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+            {
+                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Authorization", "Bearer " + GetAegisJwt());
+                req.timeout = 20;
+                yield return req.SendWebRequest();
+
+                if (req.result != UnityWebRequest.Result.Success || req.downloadHandler == null)
+                {
+                    string err = ParseBackendError(req.downloadHandler != null ? req.downloadHandler.text : "", req.error);
+                    SetLinkStatus(LichessLinkStatus.Failed, err);
+                    var cb = _pendingOAuthCallback;
+                    _pendingOAuthCallback = null;
+                    cb?.Invoke(false, err);
+                    yield break;
+                }
+
+                LichessOAuthStartResponse resp = null;
+                try { resp = JsonUtility.FromJson<LichessOAuthStartResponse>(req.downloadHandler.text); } catch { }
+                if (resp == null || !resp.success || string.IsNullOrEmpty(resp.authorize_url) || string.IsNullOrEmpty(resp.state))
+                {
+                    string err = AegisLocalization.T("Không thể khởi tạo phiên Lichess OAuth.", "Failed to start Lichess OAuth.");
+                    SetLinkStatus(LichessLinkStatus.Failed, err);
+                    var cb = _pendingOAuthCallback;
+                    _pendingOAuthCallback = null;
+                    cb?.Invoke(false, err);
+                    yield break;
+                }
+
+                _pendingOAuthState = resp.state;
+                _pendingAuthorizeUrl = resp.authorize_url;
+                string targetBrowserUrl = (openSignupPage && !string.IsNullOrEmpty(resp.signup_url))
+                    ? resp.signup_url
+                    : resp.authorize_url;
+
+                Application.OpenURL(targetBrowserUrl);
+                _oauthPollCoroutine = StartCoroutine(PollOAuthStatusRoutine(resp.state, Mathf.Max(120, resp.expires_in)));
+            }
+        }
+
+        private IEnumerator PollOAuthStatusRoutine(string state, int timeoutSec)
+        {
+            float deadline = Time.unscaledTime + timeoutSec;
+            while (LinkStatus == LichessLinkStatus.Linking && _pendingOAuthState == state && Time.unscaledTime < deadline)
+            {
+                yield return CheckOAuthStatusOnceRoutine(state);
+                if (LinkStatus != LichessLinkStatus.Linking || _pendingOAuthState != state)
+                    yield break;
+                yield return new WaitForSecondsRealtime(1.5f);
+            }
+
+            if (LinkStatus == LichessLinkStatus.Linking && _pendingOAuthState == state)
+            {
+                _pendingOAuthState = "";
+                string msg = AegisLocalization.T("Hết thời gian chờ xác thực Lichess. Vui lòng thử lại.", "Lichess OAuth timed out.");
+                SetLinkStatus(LichessLinkStatus.Failed, msg);
+                var cb = _pendingOAuthCallback;
+                _pendingOAuthCallback = null;
+                cb?.Invoke(false, msg);
+            }
+        }
+
+        private IEnumerator CheckOAuthStatusOnceRoutine(string state)
+        {
+            if (_isCheckingOAuthStatus || string.IsNullOrEmpty(state) || !HasAegisAuth()) yield break;
+            _isCheckingOAuthStatus = true;
+            try
+            {
+                string url = $"{GetBackendBaseUrl()}/api/lichess/oauth/status?state={UnityWebRequest.EscapeURL(state)}";
+                using (UnityWebRequest req = UnityWebRequest.Get(url))
+                {
+                    req.SetRequestHeader("Authorization", "Bearer " + GetAegisJwt());
+                    req.timeout = 8;
+                    yield return req.SendWebRequest();
+
+                    if (req.result != UnityWebRequest.Result.Success || req.downloadHandler == null) yield break;
+                    LichessOAuthStatusResponse st = null;
+                    try { st = JsonUtility.FromJson<LichessOAuthStatusResponse>(req.downloadHandler.text); } catch { }
+                    if (st == null || st.status == "pending") yield break;
+
+                    _pendingOAuthState = "";
+                    _pendingAuthorizeUrl = "";
+                    if (_oauthPollCoroutine != null)
+                    {
+                        StopCoroutine(_oauthPollCoroutine);
+                        _oauthPollCoroutine = null;
+                    }
+                    var cb = _pendingOAuthCallback;
+                    _pendingOAuthCallback = null;
+
+                    if (st.status == "completed" && st.account != null && st.account.connected)
+                    {
+                        ApplyBackendAccount(st.account);
+                        string okMsg = AegisLocalization.T(
+                            $"Đã liên kết Lichess: {LinkedUsername} (Rapid {LinkedRapidRating})",
+                            $"Lichess linked: {LinkedUsername} (Rapid {LinkedRapidRating})"
+                        );
+                        cb?.Invoke(true, okMsg);
+                    }
+                    else
+                    {
+                        string errMsg = !string.IsNullOrEmpty(st.message) ? st.message : AegisLocalization.T("Liên kết Lichess không thành công.", "Lichess linking failed.");
+                        SetLinkStatus(st.status == "cancelled" ? LichessLinkStatus.NotLinked : LichessLinkStatus.Failed, errMsg);
+                        cb?.Invoke(false, errMsg);
+                    }
+                }
+            }
+            finally
+            {
+                _isCheckingOAuthStatus = false;
+            }
+        }
+
+        private void ApplyBackendAccount(LichessBackendAccountResponse acc)
+        {
+            if (acc != null && acc.connected && !string.IsNullOrEmpty(acc.lichess_username))
+            {
+                LinkedUsername = acc.lichess_username;
+                LinkedRapidRating = acc.rapid_rating > 0 ? acc.rapid_rating : 1500;
+                LinkedBlitzRating = acc.blitz_rating > 0 ? acc.blitz_rating : 1500;
+                LinkedClassicalRating = acc.classical_rating > 0 ? acc.classical_rating : 1500;
+                LinkedElo = LinkedRapidRating;
+                RequiresReauth = false;
+                IsProfileLoaded = true;
+                SetLinkStatus(LichessLinkStatus.Connected, $"Connected: {LinkedUsername}");
+                OnAccountProfileUpdated?.Invoke(true, LinkedUsername, LinkedElo);
+            }
+            else
+            {
+                LinkedUsername = "";
+                LinkedElo = 1500;
+                LinkedRapidRating = 1500;
+                LinkedBlitzRating = 1500;
+                LinkedClassicalRating = 1500;
+                IsProfileLoaded = false;
+                bool needsReauth = acc != null && (acc.requires_reauth || acc.token_status == "requires_reauth" || acc.token_status == "revoked" || acc.token_status == "error");
+                RequiresReauth = needsReauth;
+                SetLinkStatus(needsReauth ? LichessLinkStatus.Failed : LichessLinkStatus.NotLinked,
+                    needsReauth ? AegisLocalization.T("Phiên Lichess đã bị thu hồi (requires_reauth), vui lòng liên kết lại!", "Lichess access revoked (requires_reauth), please re-link!") : "");
+                OnAccountProfileUpdated?.Invoke(false, "", 1500);
+            }
+        }
+
+        public void VerifyAndSyncAccount(Action<bool, bool, string> onComplete = null)
+        {
+            if (!HasAegisAuth())
+            {
+                ApplyBackendAccount(null);
+                onComplete?.Invoke(false, true, AegisLocalization.T("Chưa đăng nhập AegisMech.", "Not signed in to AegisMech."));
+                return;
+            }
+            StartCoroutine(VerifyAndSyncRoutine(onComplete));
+        }
+
+        private IEnumerator VerifyAndSyncRoutine(Action<bool, bool, string> onComplete)
+        {
+            string url = $"{GetBackendBaseUrl()}/api/lichess/oauth/verify";
+            using (UnityWebRequest req = UnityWebRequest.PostWwwForm(url, ""))
+            {
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Authorization", "Bearer " + GetAegisJwt());
+                req.timeout = 12;
                 yield return req.SendWebRequest();
 
                 if (req.result == UnityWebRequest.Result.Success && req.downloadHandler != null)
                 {
-                    string token = ExtractStringField(req.downloadHandler.text, "token");
-                    if (!string.IsNullOrEmpty(token) && token.StartsWith("lip_", StringComparison.Ordinal))
+                    LichessVerifyResponse resp = null;
+                    try { resp = JsonUtility.FromJson<LichessVerifyResponse>(req.downloadHandler.text); } catch { }
+                    if (resp != null)
                     {
-                        SaveToken(token);
-                        Debug.Log("[Lichess] Bridge token synced from Render server for mobile/APK matchmaking.");
+                        ApplyBackendAccount(resp.account);
+                        onComplete?.Invoke(resp.success, resp.requires_reauth, resp.message);
+                        yield break;
                     }
                 }
+                onComplete?.Invoke(false, false, ParseBackendError(req.downloadHandler != null ? req.downloadHandler.text : "", req.error));
             }
         }
 
-        private static string ExtractLipToken(string raw)
+        public void FetchAccountProfile(Action<bool, string, int> onComplete = null, bool refreshFromLichess = false)
         {
-            if (string.IsNullOrEmpty(raw)) return "";
-            string[] lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            foreach (string line in lines)
+            if (!HasAegisAuth())
             {
-                string trimmed = line.Trim();
-                if (trimmed.StartsWith("#")) continue;
-                int eq = trimmed.IndexOf('=');
-                if (eq > 0) trimmed = trimmed.Substring(eq + 1).Trim().Trim('"', '\'');
-                if (trimmed.StartsWith("lip_", StringComparison.Ordinal))
-                {
-                    return trimmed;
-                }
-            }
-            return "";
-        }
-
-        public string GetSavedToken()
-        {
-            string enc = PlayerPrefs.GetString(PrefsKeyLichessToken, "");
-            if (!string.IsNullOrEmpty(enc))
-            {
-                try
-                {
-                    byte[] cipherBytes = Convert.FromBase64String(enc);
-                    byte[] plainBytes = new byte[cipherBytes.Length];
-                    for (int i = 0; i < cipherBytes.Length; i++)
-                    {
-                        plainBytes[i] = (byte)(cipherBytes[i] ^ ObfKey[i % ObfKey.Length]);
-                    }
-                    string decoded = Encoding.UTF8.GetString(plainBytes).Trim();
-                    if (!string.IsNullOrEmpty(decoded)) return decoded;
-                }
-                catch { }
-            }
-
-            // Fallback to .env.local if PlayerPrefs has no token yet
-            try
-            {
-                string localPath = Path.Combine(Application.dataPath, "..", ".env.local");
-                if (File.Exists(localPath))
-                {
-                    string extracted = ExtractLipToken(File.ReadAllText(localPath));
-                    if (!string.IsNullOrEmpty(extracted))
-                    {
-                        SaveTokenInternal(extracted, fetchProfile: false);
-                        return extracted;
-                    }
-                }
-            }
-            catch { }
-
-            string legacy = PlayerPrefs.GetString(PrefsKeyLichessTokenLegacy, "");
-            if (!string.IsNullOrEmpty(legacy))
-            {
-                SaveTokenInternal(legacy, fetchProfile: false);
-                PlayerPrefs.DeleteKey(PrefsKeyLichessTokenLegacy);
-                PlayerPrefs.Save();
-                return legacy.Trim();
-            }
-
-            return "";
-        }
-
-        private void SaveTokenInternal(string clean, bool fetchProfile)
-        {
-            byte[] plainBytes = Encoding.UTF8.GetBytes(clean);
-            byte[] cipherBytes = new byte[plainBytes.Length];
-            for (int i = 0; i < plainBytes.Length; i++)
-            {
-                cipherBytes[i] = (byte)(plainBytes[i] ^ ObfKey[i % ObfKey.Length]);
-            }
-            PlayerPrefs.SetString(PrefsKeyLichessToken, Convert.ToBase64String(cipherBytes));
-            PlayerPrefs.DeleteKey(PrefsKeyLichessTokenLegacy);
-            PlayerPrefs.Save();
-
-            if (fetchProfile)
-            {
-                FetchAccountProfile();
-            }
-        }
-
-        public void SaveToken(string token)
-        {
-            string clean = (token ?? "").Trim();
-            if (string.IsNullOrEmpty(clean))
-            {
-                ClearSavedToken();
-                return;
-            }
-            SaveTokenInternal(clean, fetchProfile: true);
-        }
-
-        public void ClearSavedToken()
-        {
-            PlayerPrefs.DeleteKey(PrefsKeyLichessToken);
-            PlayerPrefs.DeleteKey(PrefsKeyLichessTokenLegacy);
-            PlayerPrefs.Save();
-            LinkedUsername = "";
-            LinkedElo = 1500;
-            IsProfileLoaded = false;
-            OnAccountProfileUpdated?.Invoke(false, "", 1500);
-        }
-
-        public void FetchAccountProfile(Action<bool, string, int> onComplete = null)
-        {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token))
-            {
-                LinkedUsername = "";
-                LinkedElo = 1500;
-                IsProfileLoaded = false;
+                ApplyBackendAccount(null);
                 onComplete?.Invoke(false, "", 1500);
                 return;
             }
-
-            StartCoroutine(FetchAccountProfileRoutine(token, onComplete));
+            StartCoroutine(FetchAccountProfileRoutine(refreshFromLichess, onComplete));
         }
 
-        private IEnumerator FetchAccountProfileRoutine(string token, Action<bool, string, int> onComplete)
+        private IEnumerator FetchAccountProfileRoutine(bool refreshFromLichess, Action<bool, string, int> onComplete)
         {
-            string url = $"{LichessApiBase}/account";
+            string url = $"{GetBackendBaseUrl()}/api/lichess/account" + (refreshFromLichess ? "?refresh=true" : "");
             using (UnityWebRequest req = UnityWebRequest.Get(url))
             {
-                req.SetRequestHeader("Authorization", "Bearer " + token);
-                req.timeout = 8;
+                req.SetRequestHeader("Authorization", "Bearer " + GetAegisJwt());
+                req.timeout = 12;
                 yield return req.SendWebRequest();
 
-                if (req.result == UnityWebRequest.Result.Success)
+                if (req.result == UnityWebRequest.Result.Success && req.downloadHandler != null)
                 {
                     try
                     {
-                        string json = req.downloadHandler.text;
-                        var profile = JsonUtility.FromJson<LichessAccountProfile>(json);
-                        if (profile != null && (!string.IsNullOrEmpty(profile.username) || !string.IsNullOrEmpty(profile.id)))
-                        {
-                            LinkedUsername = !string.IsNullOrEmpty(profile.username) ? profile.username : profile.id;
-                            if (profile.perfs != null && profile.perfs.rapid != null && profile.perfs.rapid.rating > 0)
-                            {
-                                LinkedElo = profile.perfs.rapid.rating;
-                            }
-                            else if (profile.perfs != null && profile.perfs.classical != null && profile.perfs.classical.rating > 0)
-                            {
-                                LinkedElo = profile.perfs.classical.rating;
-                            }
-                            else if (profile.perfs != null && profile.perfs.blitz != null && profile.perfs.blitz.rating > 0)
-                            {
-                                LinkedElo = profile.perfs.blitz.rating;
-                            }
-                            IsProfileLoaded = true;
-                            Debug.Log($"[Lichess] Profile connected: {LinkedUsername} (Elo: {LinkedElo})");
-                            OnAccountProfileUpdated?.Invoke(true, LinkedUsername, LinkedElo);
-                            onComplete?.Invoke(true, LinkedUsername, LinkedElo);
-                            yield break;
-                        }
+                        var acc = JsonUtility.FromJson<LichessBackendAccountResponse>(req.downloadHandler.text);
+                        ApplyBackendAccount(acc);
+                        onComplete?.Invoke(IsProfileLoaded, LinkedUsername, LinkedElo);
+                        yield break;
                     }
                     catch (Exception ex)
                     {
-                        Debug.LogWarning($"[Lichess] Error parsing profile: {ex.Message}");
+                        Debug.LogWarning($"[Lichess] Error parsing backend Lichess profile: {ex.Message}");
                     }
                 }
 
-                IsProfileLoaded = false;
-                OnAccountProfileUpdated?.Invoke(false, "", 1500);
                 onComplete?.Invoke(false, "", 1500);
             }
         }
 
-        public bool HasToken => !string.IsNullOrEmpty(GetSavedToken());
+        public void UnlinkLichessAccount(Action<bool, string> onComplete = null)
+        {
+            if (!HasAegisAuth())
+            {
+                onComplete?.Invoke(false, "Chưa đăng nhập.");
+                return;
+            }
+            StartCoroutine(UnlinkLichessRoutine(onComplete));
+        }
+
+        private IEnumerator UnlinkLichessRoutine(Action<bool, string> onComplete)
+        {
+            string url = $"{GetBackendBaseUrl()}/api/lichess/account";
+            using (UnityWebRequest req = UnityWebRequest.Delete(url))
+            {
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Authorization", "Bearer " + GetAegisJwt());
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+
+                bool ok = req.result == UnityWebRequest.Result.Success;
+                if (ok)
+                {
+                    ApplyBackendAccount(null);
+                }
+                onComplete?.Invoke(ok, ok ? AegisLocalization.T("Đã hủy liên kết Lichess.", "Lichess unlinked.") : req.error);
+            }
+        }
+
+        private static string ParseBackendError(string rawJson, string fallback)
+        {
+            if (!string.IsNullOrEmpty(rawJson))
+            {
+                string detail = ExtractStringField(rawJson, "detail");
+                if (!string.IsNullOrEmpty(detail)) return detail;
+                string msg = ExtractStringField(rawJson, "message");
+                if (!string.IsNullOrEmpty(msg)) return msg;
+            }
+            return string.IsNullOrEmpty(fallback) ? "Lỗi kết nối máy chủ." : fallback;
+        }
+
+        public bool HasToken => IsProfileLoaded && LinkStatus == LichessLinkStatus.Connected;
 
         public void ResignMatch(Action<bool> onComplete = null)
         {
@@ -426,16 +718,16 @@ namespace MechChess.Multiplayer
 
         private IEnumerator ResignMatchRoutine(string gameId, Action<bool> onComplete)
         {
-            string token = GetSavedToken();
-            string url = $"{LichessApiBase}/board/game/{gameId}/resign";
+            string jwt = GetAegisJwt();
+            string url = $"{GetBackendBaseUrl()}/api/lichess/game/{UnityWebRequest.EscapeURL(gameId)}/resign";
 
             using (UnityWebRequest req = UnityWebRequest.PostWwwForm(url, ""))
             {
-                if (!string.IsNullOrEmpty(token))
+                if (!string.IsNullOrEmpty(jwt))
                 {
-                    req.SetRequestHeader("Authorization", "Bearer " + token);
+                    req.SetRequestHeader("Authorization", "Bearer " + jwt);
                 }
-                req.timeout = 5;
+                req.timeout = 8;
                 yield return req.SendWebRequest();
 
                 bool ok = (req.result == UnityWebRequest.Result.Success);
@@ -503,13 +795,13 @@ namespace MechChess.Multiplayer
             {
                 try
                 {
-                    string token = GetSavedToken();
-                    if (!string.IsNullOrEmpty(token))
+                    string jwt = GetAegisJwt();
+                    if (!string.IsNullOrEmpty(jwt))
                     {
-                        string url = $"{LichessApiBase}/board/game/{ActiveGameId}/resign";
+                        string url = $"{GetBackendBaseUrl()}/api/lichess/game/{UnityWebRequest.EscapeURL(ActiveGameId)}/resign";
                         var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
                         req.Method = "POST";
-                        req.Headers["Authorization"] = "Bearer " + token;
+                        req.Headers["Authorization"] = "Bearer " + jwt;
                         req.ContentLength = 0;
                         req.Timeout = 1500;
                         using (var resp = req.GetResponse()) { }
@@ -541,12 +833,11 @@ namespace MechChess.Multiplayer
                 return;
             }
 
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token))
+            if (!HasToken)
             {
                 onComplete?.Invoke(false, AegisLocalization.T(
-                    "Chưa có Lichess Token! Hãy dán Personal Token (quyền board:play) để ghép đấu với kỳ thủ Lichess.",
-                    "Missing Lichess Token! Paste a Personal Token (board:play scope) to play on Lichess."
+                    "Chưa liên kết tài khoản Lichess! Hãy liên kết Lichess qua OAuth2 để ghép đấu với kỳ thủ Lichess.",
+                    "Lichess account not linked! Link your Lichess account via OAuth2 to play on Lichess."
                 ));
                 return;
             }
@@ -576,10 +867,9 @@ namespace MechChess.Multiplayer
                 return;
             }
 
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token))
+            if (!HasToken)
             {
-                onComplete?.Invoke(false, AegisLocalization.T("Vui lòng kết nối Lichess Token trước khi thách đấu!", "Please connect your Lichess Token first!"));
+                onComplete?.Invoke(false, AegisLocalization.T("Vui lòng liên kết tài khoản Lichess trước khi thách đấu!", "Please link your Lichess account first!"));
                 return;
             }
 
@@ -603,20 +893,72 @@ namespace MechChess.Multiplayer
             StartCoroutine(ChallengeAiRoutine(aiLevel, onComplete));
         }
 
+        private int ApplyRateLimitFromResponse(UnityWebRequest req)
+        {
+            int waitSec = 60;
+            try
+            {
+                string retryHdr = req.GetResponseHeader("Retry-After");
+                if (!string.IsNullOrEmpty(retryHdr) && int.TryParse(retryHdr.Trim(), out int parsedHdr) && parsedHdr > waitSec)
+                {
+                    waitSec = parsedHdr;
+                }
+                else if (req.downloadHandler != null && TryExtractIntField(req.downloadHandler.text, "retry_after", out int parsedBody) && parsedBody > waitSec)
+                {
+                    waitSec = parsedBody;
+                }
+            }
+            catch { }
+            _rateLimitUntil = Mathf.Max(_rateLimitUntil, Time.unscaledTime + waitSec);
+            return waitSec;
+        }
+
+        private bool IsRateLimited(out int remainingSec)
+        {
+            float rem = _rateLimitUntil - Time.unscaledTime;
+            if (rem > 0f)
+            {
+                remainingSec = Mathf.CeilToInt(rem);
+                return true;
+            }
+            remainingSec = 0;
+            return false;
+        }
+
         private IEnumerator PollActiveGameRoutine(Action<bool, string> onComplete)
         {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token)) yield break;
+            string jwt = GetAegisJwt();
+            if (string.IsNullOrEmpty(jwt)) yield break;
 
-            string url = $"{LichessApiBase}/account/playing";
+            string url = $"{GetBackendBaseUrl()}/api/lichess/playing";
             _ignoredExistingGameIds.Clear();
 
-            // Snapshot any pre-existing games on this bridge account so we only join the newly matched game
+            // Snapshot any pre-existing games on this player's Lichess account so we only join the newly matched game
             using (UnityWebRequest snapReq = UnityWebRequest.Get(url))
             {
-                snapReq.SetRequestHeader("Authorization", "Bearer " + token);
-                snapReq.timeout = 4;
+                snapReq.SetRequestHeader("Authorization", "Bearer " + jwt);
+                snapReq.timeout = 8;
                 yield return snapReq.SendWebRequest();
+                if (snapReq.responseCode == 401)
+                {
+                    AbortPendingSeekHttp();
+                    FetchAccountProfile();
+                    onComplete?.Invoke(false, AegisLocalization.T(
+                        "Quyền truy cập Lichess đã bị thu hồi (requires_reauth). Vui lòng liên kết lại!",
+                        "Lichess access revoked (requires_reauth). Please re-link your account!"
+                    ));
+                    yield break;
+                }
+                if (snapReq.responseCode == 429)
+                {
+                    int waitSec = ApplyRateLimitFromResponse(snapReq);
+                    AbortPendingSeekHttp();
+                    onComplete?.Invoke(false, AegisLocalization.T(
+                        $"Lichess đang giới hạn tần suất (HTTP 429). Vui lòng chờ {waitSec} giây.",
+                        $"Lichess rate limit reached (HTTP 429). Please wait {waitSec} seconds."
+                    ));
+                    yield break;
+                }
                 if (snapReq.result == UnityWebRequest.Result.Success && snapReq.downloadHandler != null)
                 {
                     try
@@ -640,11 +982,43 @@ namespace MechChess.Multiplayer
 
             while (!IsInLichessMatch && IsSeekingMatch && (Time.unscaledTime - startTime < timeout))
             {
+                if (GetAegisJwt() != jwt)
+                {
+                    AbortPendingSeekHttp();
+                    yield break;
+                }
+                if (IsRateLimited(out int waitLeft))
+                {
+                    yield return new WaitForSecondsRealtime(Mathf.Min(waitLeft, 5f));
+                    continue;
+                }
+
                 using (UnityWebRequest req = UnityWebRequest.Get(url))
                 {
-                    req.SetRequestHeader("Authorization", "Bearer " + token);
-                    req.timeout = 5;
+                    req.SetRequestHeader("Authorization", "Bearer " + jwt);
+                    req.timeout = 8;
                     yield return req.SendWebRequest();
+
+                    if (req.responseCode == 401)
+                    {
+                        AbortPendingSeekHttp();
+                        FetchAccountProfile();
+                        onComplete?.Invoke(false, AegisLocalization.T(
+                            "Quyền truy cập Lichess đã bị thu hồi (requires_reauth). Vui lòng liên kết lại!",
+                            "Lichess access revoked (requires_reauth). Please re-link your account!"
+                        ));
+                        yield break;
+                    }
+                    if (req.responseCode == 429)
+                    {
+                        int waitSec = ApplyRateLimitFromResponse(req);
+                        AbortPendingSeekHttp();
+                        onComplete?.Invoke(false, AegisLocalization.T(
+                            $"Lichess đang giới hạn tần suất (HTTP 429). Vui lòng chờ {waitSec} giây.",
+                            $"Lichess rate limit reached (HTTP 429). Please wait {waitSec} seconds."
+                        ));
+                        yield break;
+                    }
 
                     if (req.result == UnityWebRequest.Result.Success)
                     {
@@ -663,46 +1037,65 @@ namespace MechChess.Multiplayer
                         }
                     }
                 }
-                yield return new WaitForSecondsRealtime(1.0f);
+                yield return new WaitForSecondsRealtime(1.5f);
             }
         }
 
         private IEnumerator SeekMatchRoutine(int timeMinutes, int incrementSec, bool rated, Action<bool, string> onComplete)
         {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token)) yield break;
+            string jwt = GetAegisJwt();
+            if (string.IsNullOrEmpty(jwt)) yield break;
+            if (IsRateLimited(out int remSec))
+            {
+                IsSeekingMatch = false;
+                onComplete?.Invoke(false, AegisLocalization.T(
+                    $"Lichess đang tạm nghỉ chống quá tải (HTTP 429). Vui lòng thử lại sau {remSec} giây.",
+                    $"Lichess cooldown active (HTTP 429). Retry in {remSec} seconds."
+                ));
+                yield break;
+            }
 
-            string url = $"{LichessApiBase}/board/seek";
-            WWWForm form = new WWWForm();
-            form.AddField("time", timeMinutes);
-            form.AddField("increment", incrementSec);
-            form.AddField("rated", rated ? "true" : "false");
+            string url = $"{GetBackendBaseUrl()}/api/lichess/seek";
+            string ratedStr = rated ? "true" : "false";
+            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"use_rating_range\":true,\"rating_spread\":250}}";
 
-            Debug.Log($"[Lichess] Seeking human match on Lichess ({timeMinutes}+{incrementSec}, rated={rated})...");
+            Debug.Log($"[Lichess] Seeking human match via backend proxy ({timeMinutes}+{incrementSec}, rated={rated}, playerRating={LinkedElo})...");
             onComplete?.Invoke(true, AegisLocalization.T(
                 $"Đang tìm kỳ thủ thực trên Lichess.org ({timeMinutes}+{incrementSec})...",
                 $"Seeking human opponent on Lichess.org ({timeMinutes}+{incrementSec})..."
             ));
 
-            using (UnityWebRequest req = UnityWebRequest.Post(url, form))
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
             {
                 _activeSeekRequest = req;
-                req.SetRequestHeader("Authorization", "Bearer " + token);
-                req.timeout = 120;
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Authorization", "Bearer " + jwt);
+                req.timeout = 125;
 
                 yield return req.SendWebRequest();
 
                 if (_activeSeekRequest == req) _activeSeekRequest = null;
+                if (GetAegisJwt() != jwt) yield break;
 
                 if (req.result != UnityWebRequest.Result.Success && !IsInLichessMatch && IsSeekingMatch)
                 {
                     IsSeekingMatch = false;
-                    string err = (req.downloadHandler != null && !string.IsNullOrEmpty(req.downloadHandler.text))
-                        ? req.downloadHandler.text
-                        : req.error;
-                    Debug.LogWarning($"[Lichess] Seek response: {err}");
+                    string rawText = req.downloadHandler != null ? req.downloadHandler.text : "";
+                    string err = !string.IsNullOrEmpty(rawText) ? ExtractStringField(rawText, "body") : "";
+                    if (string.IsNullOrEmpty(err)) err = ParseBackendError(rawText, req.error);
+                    Debug.LogWarning($"[Lichess] Seek response ({req.responseCode}): {err}");
 
-                    if (err != null && (err.Contains("Banned from playing") || err.Contains("Too many aborts")))
+                    if (req.responseCode == 429)
+                    {
+                        int waitSec = ApplyRateLimitFromResponse(req);
+                        onComplete?.Invoke(false, AegisLocalization.T(
+                            $"Lichess đang giới hạn tần suất (HTTP 429). Vui lòng chờ {waitSec} giây trước khi ghép tiếp.",
+                            $"Lichess rate limit reached (HTTP 429). Please wait {waitSec} seconds."
+                        ));
+                    }
+                    else if (err != null && (err.Contains("Banned from playing") || err.Contains("Too many aborts")))
                     {
                         int mins = 15;
                         if (TryExtractIntField(err, "minutes", out int parsedMins) && parsedMins > 0) mins = parsedMins;
@@ -711,11 +1104,12 @@ namespace MechChess.Multiplayer
                             $"Lichess paused random seek for {mins}m (prior aborts). You can still Challenge by username or play Stockfish!"
                         ));
                     }
-                    else if (req.responseCode == 401)
+                    else if (req.responseCode == 401 || req.responseCode == 403)
                     {
+                        FetchAccountProfile();
                         onComplete?.Invoke(false, AegisLocalization.T(
-                            "Token Lichess không hợp lệ hoặc đã hết hạn! Hãy kiểm tra lại Personal Token.",
-                            "Invalid or expired Lichess Token! Please check your Personal Token."
+                            "Phiên Lichess chưa liên kết hoặc đã bị thu hồi (requires_reauth)! Hãy liên kết lại tài khoản Lichess.",
+                            "Lichess account not linked or revoked (requires_reauth)! Please re-link your Lichess account."
                         ));
                     }
                     else
@@ -728,40 +1122,69 @@ namespace MechChess.Multiplayer
 
         private IEnumerator ChallengeUserRoutine(string targetUsername, int timeMinutes, int incrementSec, bool rated, Action<bool, string> onComplete)
         {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token)) yield break;
+            string jwt = GetAegisJwt();
+            if (string.IsNullOrEmpty(jwt)) yield break;
+            if (IsRateLimited(out int remSec))
+            {
+                IsSeekingMatch = false;
+                onComplete?.Invoke(false, AegisLocalization.T(
+                    $"Lichess đang tạm nghỉ chống quá tải (HTTP 429). Thử lại sau {remSec} giây.",
+                    $"Lichess cooldown active (HTTP 429). Retry in {remSec} seconds."
+                ));
+                yield break;
+            }
 
-            string url = $"{LichessApiBase}/challenge/{UnityWebRequest.EscapeURL(targetUsername)}";
-            WWWForm form = new WWWForm();
-            form.AddField("rated", rated ? "true" : "false");
-            form.AddField("clock.limit", timeMinutes * 60);
-            form.AddField("clock.increment", incrementSec);
-            form.AddField("keepAliveStream", "true");
+            string url = $"{GetBackendBaseUrl()}/api/lichess/challenge/{UnityWebRequest.EscapeURL(targetUsername)}";
+            string ratedStr = rated ? "true" : "false";
+            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"ai_level\":3}}";
 
             onComplete?.Invoke(true, AegisLocalization.T(
                 $"Đã gửi lời mời tới '{targetUsername}' trên Lichess.org! Đang chờ đối thủ chấp nhận...",
                 $"Challenge sent to '{targetUsername}' on Lichess.org! Waiting for acceptance..."
             ));
 
-            using (UnityWebRequest req = UnityWebRequest.Post(url, form))
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
             {
                 _activeSeekRequest = req;
-                req.SetRequestHeader("Authorization", "Bearer " + token);
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Authorization", "Bearer " + jwt);
                 req.timeout = 90;
 
                 yield return req.SendWebRequest();
 
                 if (_activeSeekRequest == req) _activeSeekRequest = null;
+                if (GetAegisJwt() != jwt) yield break;
 
                 if (!IsInLichessMatch && IsSeekingMatch)
                 {
                     string body = req.downloadHandler != null ? req.downloadHandler.text : "";
-                    if (req.result != UnityWebRequest.Result.Success)
+                    if (req.responseCode == 429)
                     {
                         IsSeekingMatch = false;
+                        int waitSec = ApplyRateLimitFromResponse(req);
                         onComplete?.Invoke(false, AegisLocalization.T(
-                            $"Không thể mời '{targetUsername}' (kiểm tra đúng username Lichess): {(string.IsNullOrEmpty(body) ? req.error : body)}",
-                            $"Could not challenge '{targetUsername}': {(string.IsNullOrEmpty(body) ? req.error : body)}"
+                            $"Lichess đang giới hạn tần suất (HTTP 429). Vui lòng chờ {waitSec} giây.",
+                            $"Lichess rate limit reached (HTTP 429). Please wait {waitSec} seconds."
+                        ));
+                    }
+                    else if (req.responseCode == 401 || req.responseCode == 403)
+                    {
+                        IsSeekingMatch = false;
+                        FetchAccountProfile();
+                        onComplete?.Invoke(false, AegisLocalization.T(
+                            "Phiên Lichess chưa liên kết hoặc đã bị thu hồi (requires_reauth)!",
+                            "Lichess account not linked or revoked (requires_reauth)!"
+                        ));
+                    }
+                    else if (req.result != UnityWebRequest.Result.Success)
+                    {
+                        IsSeekingMatch = false;
+                        string errMsg = ParseBackendError(body, req.error);
+                        onComplete?.Invoke(false, AegisLocalization.T(
+                            $"Không thể mời '{targetUsername}' (kiểm tra đúng username Lichess): {errMsg}",
+                            $"Could not challenge '{targetUsername}': {errMsg}"
                         ));
                     }
                     else if (body.Contains("declined"))
@@ -842,25 +1265,34 @@ namespace MechChess.Multiplayer
 
         private IEnumerator ChallengeAiRoutine(int aiLevel, Action<bool, string> onComplete)
         {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token))
+            string jwt = GetAegisJwt();
+            if (string.IsNullOrEmpty(jwt) || !HasToken)
             {
-                onComplete?.Invoke(false, AegisLocalization.T("Vui lòng nhập Lichess Token trước!", "Please enter your Lichess Token first!"));
+                onComplete?.Invoke(false, AegisLocalization.T("Vui lòng liên kết tài khoản Lichess trước!", "Please link your Lichess account first!"));
+                yield break;
+            }
+            if (IsRateLimited(out int remSec))
+            {
+                onComplete?.Invoke(false, AegisLocalization.T(
+                    $"Lichess đang tạm nghỉ chống quá tải (HTTP 429). Vui lòng thử lại sau {remSec} giây.",
+                    $"Lichess cooldown active (HTTP 429). Retry in {remSec} seconds."
+                ));
                 yield break;
             }
 
-            string url = $"{LichessApiBase}/challenge/ai";
-            WWWForm form = new WWWForm();
-            form.AddField("level", Mathf.Clamp(aiLevel, 1, 8));
-            form.AddField("clock.limit", 600);
-            form.AddField("clock.increment", 0);
+            string url = $"{GetBackendBaseUrl()}/api/lichess/challenge/ai";
+            string jsonBody = $"{{\"time\":10,\"increment\":0,\"rated\":false,\"ai_level\":{Mathf.Clamp(aiLevel, 1, 8)}}}";
 
-            using (UnityWebRequest req = UnityWebRequest.Post(url, form))
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
             {
-                req.SetRequestHeader("Authorization", "Bearer " + token);
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Authorization", "Bearer " + jwt);
                 req.timeout = 15;
 
                 yield return req.SendWebRequest();
+                if (GetAegisJwt() != jwt) yield break;
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {
@@ -890,9 +1322,25 @@ namespace MechChess.Multiplayer
                         onComplete?.Invoke(false, "Không đọc được mã trận từ Lichess.");
                     }
                 }
+                else if (req.responseCode == 429)
+                {
+                    int waitSec = ApplyRateLimitFromResponse(req);
+                    onComplete?.Invoke(false, AegisLocalization.T(
+                        $"Lichess đang giới hạn tần suất (HTTP 429). Vui lòng chờ {waitSec} giây.",
+                        $"Lichess rate limit reached (HTTP 429). Please wait {waitSec} seconds."
+                    ));
+                }
+                else if (req.responseCode == 401 || req.responseCode == 403)
+                {
+                    FetchAccountProfile();
+                    onComplete?.Invoke(false, AegisLocalization.T(
+                        "Phiên Lichess chưa liên kết hoặc đã bị thu hồi (requires_reauth)!",
+                        "Lichess account not linked or revoked (requires_reauth)!"
+                    ));
+                }
                 else
                 {
-                    string err = req.downloadHandler != null ? req.downloadHandler.text : req.error;
+                    string err = ParseBackendError(req.downloadHandler != null ? req.downloadHandler.text : "", req.error);
                     onComplete?.Invoke(false, $"Lỗi tạo trận Lichess AI: {err}");
                 }
             }
@@ -911,6 +1359,7 @@ namespace MechChess.Multiplayer
             IsMyTurn = playerIsWhite;
             _isEndingSession = false;
             _appliedMoves.Clear();
+            _streamLineBuffer.Clear();
             _lastMoveCount = 0;
             _matchStartTime = Time.time;
 
@@ -922,69 +1371,116 @@ namespace MechChess.Multiplayer
 
         private IEnumerator StreamGameRoutine(string gameId)
         {
-            string token = GetSavedToken();
-            string streamUrl = $"{LichessApiBase}/board/game/stream/{gameId}";
-            float lastPollTime = 0f;
+            string jwt = GetAegisJwt();
+            string streamUrl = $"{GetBackendBaseUrl()}/api/lichess/game/{UnityWebRequest.EscapeURL(gameId)}/stream";
 
-            using (UnityWebRequest req = UnityWebRequest.Get(streamUrl))
+            while (IsInLichessMatch && ActiveGameId == gameId && !_isEndingSession && GetAegisJwt() == jwt && !string.IsNullOrEmpty(jwt))
             {
-                _activeStreamRequest = req;
-                if (!string.IsNullOrEmpty(token))
+                if (IsRateLimited(out int waitLeft))
                 {
-                    req.SetRequestHeader("Authorization", "Bearer " + token);
+                    yield return new WaitForSecondsRealtime(Mathf.Min(waitLeft, 5f));
+                    continue;
                 }
-                req.downloadHandler = new DownloadHandlerBuffer();
-                var op = req.SendWebRequest();
 
-                int processedBytes = 0;
-                while (!op.isDone && IsInLichessMatch && ActiveGameId == gameId)
+                float lastPollTime = 0f;
+                _streamLineBuffer.Clear();
+
+                using (UnityWebRequest req = UnityWebRequest.Get(streamUrl))
                 {
-                    if (req.downloadHandler != null && req.downloadHandler.data != null)
+                    _activeStreamRequest = req;
+                    req.SetRequestHeader("Authorization", "Bearer " + jwt);
+                    req.downloadHandler = new DownloadHandlerBuffer();
+                    var op = req.SendWebRequest();
+
+                    int processedBytes = 0;
+                    while (!op.isDone && IsInLichessMatch && ActiveGameId == gameId && GetAegisJwt() == jwt)
+                    {
+                        if (req.downloadHandler != null && req.downloadHandler.data != null)
+                        {
+                            int currentLen = req.downloadHandler.data.Length;
+                            if (currentLen > processedBytes)
+                            {
+                                string chunk = Encoding.UTF8.GetString(req.downloadHandler.data, processedBytes, currentLen - processedBytes);
+                                processedBytes = currentLen;
+                                ProcessStreamChunk(chunk);
+                            }
+                        }
+
+                        if (!IsRateLimited(out _) && Time.unscaledTime - lastPollTime >= 1.5f)
+                        {
+                            lastPollTime = Time.unscaledTime;
+                            StartCoroutine(PollGameMove(gameId, jwt));
+                        }
+
+                        yield return new WaitForSecondsRealtime(0.15f);
+                    }
+
+                    if (_activeStreamRequest == req) _activeStreamRequest = null;
+
+                    if (req.responseCode == 401)
+                    {
+                        Debug.LogWarning("[Lichess] Game stream returned 401 (requires_reauth).");
+                        FetchAccountProfile();
+                        EndGameSession("aborted", "requires_reauth");
+                        yield break;
+                    }
+
+                    if (req.responseCode == 429)
+                    {
+                        int waitSec = ApplyRateLimitFromResponse(req);
+                        Debug.LogWarning($"[Lichess] Game stream hit 429 rate limit; pausing {waitSec}s.");
+                        yield return new WaitForSecondsRealtime(Mathf.Min(waitSec, 60f));
+                        continue;
+                    }
+
+                    if (IsInLichessMatch && ActiveGameId == gameId && req.downloadHandler != null && req.downloadHandler.data != null)
                     {
                         int currentLen = req.downloadHandler.data.Length;
                         if (currentLen > processedBytes)
                         {
                             string chunk = Encoding.UTF8.GetString(req.downloadHandler.data, processedBytes, currentLen - processedBytes);
-                            processedBytes = currentLen;
                             ProcessStreamChunk(chunk);
                         }
+                        FlushPendingStreamBuffer();
                     }
-
-                    if (Time.unscaledTime - lastPollTime >= 1.2f)
-                    {
-                        lastPollTime = Time.unscaledTime;
-                        StartCoroutine(PollGameMove(gameId));
-                    }
-
-                    yield return new WaitForSecondsRealtime(0.15f);
                 }
 
-                if (_activeStreamRequest == req) _activeStreamRequest = null;
-
-                if (IsInLichessMatch && ActiveGameId == gameId && req.downloadHandler != null && req.downloadHandler.data != null)
+                // If stream ended cleanly/dropped while game is still active, poll once and backoff before reconnecting
+                if (IsInLichessMatch && ActiveGameId == gameId && !_isEndingSession && GetAegisJwt() == jwt)
                 {
-                    int currentLen = req.downloadHandler.data.Length;
-                    if (currentLen > processedBytes)
+                    if (!IsRateLimited(out _))
                     {
-                        string chunk = Encoding.UTF8.GetString(req.downloadHandler.data, processedBytes, currentLen - processedBytes);
-                        ProcessStreamChunk(chunk);
+                        yield return PollGameMove(gameId, jwt);
                     }
+                    yield return new WaitForSecondsRealtime(2.0f);
                 }
             }
         }
 
-        private IEnumerator PollGameMove(string gameId)
+        private IEnumerator PollGameMove(string gameId, string expectedJwt)
         {
-            string token = GetSavedToken();
-            if (string.IsNullOrEmpty(token) || !IsInLichessMatch || ActiveGameId != gameId) yield break;
+            if (string.IsNullOrEmpty(expectedJwt) || GetAegisJwt() != expectedJwt || !IsInLichessMatch || ActiveGameId != gameId) yield break;
+            if (IsRateLimited(out _)) yield break;
 
-            using (UnityWebRequest req = UnityWebRequest.Get($"{LichessApiBase}/account/playing"))
+            using (UnityWebRequest req = UnityWebRequest.Get($"{GetBackendBaseUrl()}/api/lichess/playing"))
             {
-                req.SetRequestHeader("Authorization", "Bearer " + token);
-                req.timeout = 4;
+                req.SetRequestHeader("Authorization", "Bearer " + expectedJwt);
+                req.timeout = 6;
                 yield return req.SendWebRequest();
 
-                if (!IsInLichessMatch || ActiveGameId != gameId) yield break;
+                if (!IsInLichessMatch || ActiveGameId != gameId || GetAegisJwt() != expectedJwt) yield break;
+
+                if (req.responseCode == 401)
+                {
+                    FetchAccountProfile();
+                    EndGameSession("aborted", "requires_reauth");
+                    yield break;
+                }
+                if (req.responseCode == 429)
+                {
+                    ApplyRateLimitFromResponse(req);
+                    yield break;
+                }
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {
@@ -1030,12 +1526,12 @@ namespace MechChess.Multiplayer
         private IEnumerator FetchGameResult(string gameId)
         {
             if (!IsInLichessMatch || _isEndingSession) yield break;
-            string token = GetSavedToken();
+            string jwt = GetAegisJwt();
 
-            using (UnityWebRequest req = UnityWebRequest.Get($"{LichessApiBase}/board/game/stream/{gameId}"))
+            using (UnityWebRequest req = UnityWebRequest.Get($"{GetBackendBaseUrl()}/api/lichess/game/{UnityWebRequest.EscapeURL(gameId)}/stream"))
             {
-                if (!string.IsNullOrEmpty(token)) req.SetRequestHeader("Authorization", "Bearer " + token);
-                req.timeout = 5;
+                if (!string.IsNullOrEmpty(jwt)) req.SetRequestHeader("Authorization", "Bearer " + jwt);
+                req.timeout = 6;
                 yield return req.SendWebRequest();
 
                 string result = "draw";
@@ -1078,7 +1574,32 @@ namespace MechChess.Multiplayer
         {
             if (string.IsNullOrEmpty(chunk) || !IsInLichessMatch) return;
 
-            string[] lines = chunk.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+            _streamLineBuffer.Append(chunk);
+            string accumulated = _streamLineBuffer.ToString();
+            int lastNewline = accumulated.LastIndexOf('\n');
+            if (lastNewline < 0) return;
+
+            string completePart = accumulated.Substring(0, lastNewline + 1);
+            _streamLineBuffer.Clear();
+            if (lastNewline + 1 < accumulated.Length)
+            {
+                _streamLineBuffer.Append(accumulated.Substring(lastNewline + 1));
+            }
+
+            ProcessCompleteStreamLines(completePart);
+        }
+
+        private void FlushPendingStreamBuffer()
+        {
+            if (_streamLineBuffer.Length == 0 || !IsInLichessMatch) return;
+            string remaining = _streamLineBuffer.ToString();
+            _streamLineBuffer.Clear();
+            ProcessCompleteStreamLines(remaining);
+        }
+
+        private void ProcessCompleteStreamLines(string payload)
+        {
+            string[] lines = payload.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (var line in lines)
             {
                 string trimmed = line.Trim();
@@ -1191,14 +1712,14 @@ namespace MechChess.Multiplayer
 
         private IEnumerator SendMoveRoutine(string gameId, string uciMove, Action<bool> onComplete)
         {
-            string token = GetSavedToken();
-            string url = $"{LichessApiBase}/board/game/{gameId}/move/{uciMove}";
+            string jwt = GetAegisJwt();
+            string url = $"{GetBackendBaseUrl()}/api/lichess/game/{UnityWebRequest.EscapeURL(gameId)}/move/{UnityWebRequest.EscapeURL(uciMove)}";
 
             using (UnityWebRequest req = UnityWebRequest.PostWwwForm(url, ""))
             {
-                if (!string.IsNullOrEmpty(token))
+                if (!string.IsNullOrEmpty(jwt))
                 {
-                    req.SetRequestHeader("Authorization", "Bearer " + token);
+                    req.SetRequestHeader("Authorization", "Bearer " + jwt);
                 }
                 req.timeout = 8;
                 yield return req.SendWebRequest();
@@ -1208,10 +1729,20 @@ namespace MechChess.Multiplayer
                 {
                     Debug.Log($"[Lichess] Move '{uciMove}' sent successfully!");
                 }
+                else if (req.responseCode == 401)
+                {
+                    Debug.LogWarning("[Lichess] Send move returned 401 (requires_reauth).");
+                    FetchAccountProfile();
+                }
+                else if (req.responseCode == 429)
+                {
+                    int waitSec = ApplyRateLimitFromResponse(req);
+                    Debug.LogWarning($"[Lichess] Send move hit HTTP 429; cooling down {waitSec}s.");
+                }
                 else
                 {
-                    string err = req.downloadHandler != null ? req.downloadHandler.text : req.error;
-                    Debug.LogWarning($"[Lichess] Send move '{uciMove}' failed: {err}");
+                    string err = ParseBackendError(req.downloadHandler != null ? req.downloadHandler.text : "", req.error);
+                    Debug.LogWarning($"[Lichess] Send move '{uciMove}' failed ({req.responseCode}): {err}");
                 }
                 onComplete?.Invoke(ok);
             }

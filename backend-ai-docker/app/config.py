@@ -88,6 +88,16 @@ SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 
+# Lichess OAuth 2.0 PKCE Configuration (Unregistered public client; no client_secret required)
+LICHESS_CLIENT_ID = os.getenv("LICHESS_CLIENT_ID", "aegismech-ar").strip() or "aegismech-ar"
+LICHESS_REDIRECT_URI = os.getenv("LICHESS_REDIRECT_URI", "").strip()
+LICHESS_OAUTH_SCOPES = os.getenv("LICHESS_OAUTH_SCOPES", "board:play challenge:read challenge:write").strip()
+LICHESS_TOKEN_ENCRYPTION_KEY = os.getenv("LICHESS_TOKEN_ENCRYPTION_KEY", "").strip()
+LICHESS_USER_AGENT = os.getenv(
+    "LICHESS_USER_AGENT",
+    f"AegisMech-AR/1.0 (+https://aegismech-ar.onrender.com; client_id={LICHESS_CLIENT_ID})"
+).strip()
+
 # ---------------------------------------------------------------------------
 # Security Configuration
 # ---------------------------------------------------------------------------

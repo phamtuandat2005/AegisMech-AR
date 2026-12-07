@@ -19,6 +19,10 @@ services:
         value: "10"
       - key: JWT_SECRET_KEY
         generateValue: true
+      - key: LICHESS_CLIENT_ID
+        value: aegismech-ar
+      - key: LICHESS_TOKEN_ENCRYPTION_KEY
+        generateValue: true
       - key: DATABASE_URL
         sync: false
 

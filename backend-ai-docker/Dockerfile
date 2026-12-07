@@ -24,8 +24,10 @@ COPY requirements.txt .
 ARG CACHE_BUST=20261126
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code
+# Copy application code and Alembic migrations
 COPY app/ /app/app/
+COPY alembic.ini /app/alembic.ini
+COPY alembic/ /app/alembic/
 
 # Expose FastAPI listening port
 EXPOSE 8000

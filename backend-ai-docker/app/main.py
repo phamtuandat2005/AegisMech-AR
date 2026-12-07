@@ -39,8 +39,11 @@ from app.config import (
     sanitize_db_url,
     DATABASE_URL,
     GOOGLE_CLIENT_ID,
-    GOOGLE_CLIENT_SECRET
+    GOOGLE_CLIENT_SECRET,
+    APP_ENV,
+    LICHESS_CLIENT_ID
 )
+from app.lichess_oauth import router as lichess_oauth_router
 from app.security import (
     hash_password, verify_password,
     create_access_token,
@@ -122,6 +125,7 @@ app = FastAPI(
     description="Deep Learning Card/Marker Recognition, Supabase PostgreSQL, and Chess AI Minimax Engine.",
     lifespan=lifespan
 )
+app.include_router(lichess_oauth_router)
 
 # CORS Configuration (Restricts origins and forbids wildcard with credentials)
 cors_origins = ALLOWED_ORIGINS if ALLOWED_ORIGINS else ["http://localhost:8000", "http://127.0.0.1:8000"]
@@ -507,16 +511,23 @@ def healthcheck():
             "has_client_id": bool(GOOGLE_CLIENT_ID),
             "has_client_secret": bool(GOOGLE_CLIENT_SECRET)
         },
-        "lichess_bridge": bool(os.getenv("LICHESS_TOKEN", "").strip())
+        "lichess_oauth": {
+            "configured": bool(LICHESS_CLIENT_ID),
+            "has_client_id": bool(LICHESS_CLIENT_ID)
+        }
     }
 
 @app.get("/api/lichess/bridge-config")
 def get_lichess_bridge_config():
-    """Provides the server-configured Lichess bridge token to mobile/PC clients without bundling secrets in APK."""
-    token = os.getenv("LICHESS_TOKEN", "").strip()
+    """
+    Deprecated legacy bridge endpoint.
+    Never exposes or distributes any Lichess access token to clients.
+    Players link their own Lichess account via OAuth2 PKCE (/api/lichess/oauth/start).
+    """
     return {
-        "enabled": bool(token and token.startswith("lip_")),
-        "token": token if token.startswith("lip_") else ""
+        "enabled": False,
+        "deprecated": True,
+        "oauth_required": True
     }
 
 @app.get("/play", response_class=HTMLResponse)
@@ -925,6 +936,12 @@ lobby_manager = presence_manager
 
 async def broadcast_online_players():
     await presence_manager.broadcast_presence()
+
+@app.post("/api/auth/register", response_model=LoginResponse)
+async def auth_register(req: DBLoginRequest, db: AsyncSession = Depends(get_db)):
+    """Dedicated AegisMech account registration endpoint for unified registration + Lichess OAuth2 PKCE."""
+    req_copy = req.model_copy(update={"is_register": True})
+    return await auth_login(req_copy, db)
 
 @app.post("/api/auth/login", response_model=LoginResponse)
 async def auth_login(req: DBLoginRequest, db: AsyncSession = Depends(get_db)):

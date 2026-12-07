@@ -29,6 +29,8 @@ namespace MechChess.Multiplayer
         public int draws = 0;
         public float win_rate = 0f;
         public string created_at;
+        public bool lichess_connected = false;
+        public string lichess_username = "";
     }
 
     [Serializable]
@@ -506,7 +508,8 @@ namespace MechChess.Multiplayer
 
         private IEnumerator LoginWithCredentialsRoutine(string account, string password, bool isRegister, Action<bool, string> onComplete)
         {
-            string url = $"{backendApiBaseUrl.TrimEnd('/')}/api/auth/login";
+            string endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
+            string url = $"{backendApiBaseUrl.TrimEnd('/')}{endpoint}";
             string isRegStr = isRegister ? "true" : "false";
             string safeAccount = account.Replace("\\", "\\\\").Replace("\"", "\\\"");
             string safePassword = password.Replace("\\", "\\\\").Replace("\"", "\\\"");
@@ -535,6 +538,7 @@ namespace MechChess.Multiplayer
                                 PlayerPrefs.Save();
                             }
                             ApplyAccount(res.user.gmail, res.user.username, res.user.elo);
+                            if (LichessBridge.Instance != null) LichessBridge.Instance.FetchAccountProfile();
                             onComplete?.Invoke(true, isRegister ? AegisLocalization.T("Đăng ký thành công!", "Registration successful!") : AegisLocalization.T("Đăng nhập thành công!", "Sign in successful!"));
                             yield break;
                         }
@@ -559,7 +563,9 @@ namespace MechChess.Multiplayer
                     yield break;
                 }
 
-                // Fallback offline
+                // Fallback offline: clear stale JWT so a previous user's session token is never reused
+                AuthToken = "";
+                PlayerPrefs.DeleteKey(PrefsKeyAuthToken);
                 string derivedUser = account.Contains("@") ? DeriveDefaultUsername(account) : account;
                 string derivedGmail = account.Contains("@") ? account : $"{account.ToLowerInvariant()}@aegismech.com";
                 ApplyAccount(derivedGmail, derivedUser, 1200);
@@ -703,6 +709,7 @@ namespace MechChess.Multiplayer
                                     }
 
                                     ApplyAccount(pollRes.data.user.gmail, pollRes.data.user.username, pollRes.data.user.elo, pollRes.data.user);
+                                    if (LichessBridge.Instance != null) LichessBridge.Instance.FetchAccountProfile();
                                     onComplete?.Invoke(true, AegisLocalization.T("Đăng nhập Google thành công!", "Google Sign-in successful!"));
                                     yield break;
                                 }
@@ -738,6 +745,15 @@ namespace MechChess.Multiplayer
 
         private void ApplyAccount(string gmail, string username, int elo, UserAccountData fullProfile = null)
         {
+            string previousUser = CurrentUsername ?? "";
+            bool switchedAccount = !string.IsNullOrEmpty(previousUser)
+                                   && !string.Equals(previousUser, username, StringComparison.OrdinalIgnoreCase);
+
+            if (switchedAccount && LichessBridge.Instance != null)
+            {
+                LichessBridge.Instance.ResetLocalSessionState();
+            }
+
             CurrentGmail = gmail;
             CurrentUsername = username;
             CurrentElo = elo;
@@ -1706,6 +1722,11 @@ namespace MechChess.Multiplayer
             PlayerPrefs.DeleteKey(PrefsKeyGems);
             PlayerPrefs.DeleteKey(PrefsKeyAuthToken);
             PlayerPrefs.Save();
+
+            if (LichessBridge.Instance != null)
+            {
+                LichessBridge.Instance.ResetLocalSessionState();
+            }
 
             if (OnlineMultiplayerManager.Instance != null)
             {
