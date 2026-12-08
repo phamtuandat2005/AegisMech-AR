@@ -2367,16 +2367,14 @@ async def chess_multiplayer_ws(
                         pass
 
             elif msg_type == "reset":
-                room.reset_state()
-                # Broadcast match reset
-                for p in list(room.players.values()):
-                    try:
-                        await p.websocket.send_json({
-                            "type": "match_reset",
-                            "by_role": role
-                        })
-                    except Exception:
-                        pass
+                # A client cannot reset an active ranked room because that
+                # would erase the authoritative board/result and enable a
+                # second settlement against the same tickets. Start a new
+                # matchmaking room for a rematch instead.
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "Không thể reset phòng đấu online đang hoạt động. Hãy ghép trận mới."
+                })
 
             elif msg_type == "chat":
                 for p in list(room.players.values()):
@@ -2393,18 +2391,30 @@ async def chess_multiplayer_ws(
     except WebSocketDisconnect:
         logger.info(f"Multiplayer: Player '{player_name}' ({role.upper()}) disconnected from room '{room_id}'")
         was_concluded = room.is_concluded
+        opponent_role = "black" if role == "white" else "white"
+        # Once both players have started making moves, leaving is a server-
+        # authoritative forfeit. A disconnect before the first move remains
+        # an aborted match and does not change rating.
+        if (
+            not was_concluded
+            and len(room.players) >= 2
+            and room.turn_started_at is not None
+            and room.structured_moves
+        ):
+            room.conclude(opponent_role, "disconnect")
         room_manager.remove_player(room_id, role)
         await presence_manager.set_player_finished_game(player_name)
         await presence_manager.broadcast_presence()
         # Notify remaining opponent only if match was not already concluded cleanly
         if not was_concluded and room_id in room_manager.rooms:
-            opponent_role = "black" if role == "white" else "white"
             opponent = room_manager.rooms[room_id].players.get(opponent_role)
             if opponent:
                 try:
                     await opponent.websocket.send_json({
                         "type": "opponent_disconnected",
                         "role": role,
+                        "winner_role": room.winner_role or "",
+                        "result": "win" if room.winner_role == opponent_role else "aborted",
                         "message": f"Đối thủ ({role.upper()}) đã ngắt kết nối."
                     })
                 except Exception:
