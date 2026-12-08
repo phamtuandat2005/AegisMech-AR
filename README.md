@@ -162,7 +162,8 @@ AegisMech AR/
   - Client gửi: `auth` (`token`), `find_match` (`time_control`), `cancel_match`, `invite_friend` (`target_username`), `respond_invite` (`invite_id`, `from_username`, `room_id`, `accepted`), `ping`.
   - Server gửi: `online_players`, `searching`, `match_found`, `friend_invite`, `duel_start`, `invite_declined`, `invite_error`, `session_superseded`, `pong`.
 - **Phòng đấu (`/ws/chess/{room_id}?role=white|black`):**
-  - Client gửi: `move` (`from`, `to`, `promotion`, `notation`), `resign`, `emote`, `reset`, `ping`.
+  - Client gửi: `move` (`from`, `to`, `promotion`, `notation`), `resign`, `emote`, `ping`.
+  - `reset` không được chấp nhận trong phòng ranked; muốn đấu lại phải ghép phòng mới.
   - Server gửi: `role_assigned`, `opponent_joined`, `opponent_move`, `opponent_resigned`, `opponent_emote`, `opponent_disconnected`, `game_reset`, `pong`.
 
 ---
@@ -192,6 +193,18 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 Hoặc dùng `start-backend.bat` / `docker-compose up --build`.
+
+### E. Migration cơ sở dữ liệu production
+
+Docker chạy `alembic upgrade head` trước khi khởi động FastAPI. Chuỗi migration hiện tại là `5f1e2a7b9c44` và có hỗ trợ schema legacy đã tồn tại bảng nhưng chưa có `alembic_version`.
+
+Nếu chạy thủ công, thực hiện trong thư mục `backend-ai-docker` sau khi kiểm tra đúng `DATABASE_URL`:
+
+```bash
+alembic upgrade head
+```
+
+Lệnh này bổ sung schema còn thiếu (`rating_deviation`, `password_hash`, dữ liệu lịch sử trận và match tickets), không xóa bảng/dữ liệu hiện hữu. Không chạy `downgrade` trên production nếu chưa có kế hoạch backup/rollback.
 
 ---
 
