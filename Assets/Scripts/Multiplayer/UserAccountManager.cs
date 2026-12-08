@@ -1230,7 +1230,7 @@ namespace MechChess.Multiplayer
         {
             bool completed = false;
             bool started = false;
-            StartMatchSession(opponentName, isAi, role, (ok, _) =>
+            StartMatchSession(opponentName, isAi, role, CurrentMatchRoomId, (ok, _) =>
             {
                 started = ok;
                 completed = true;
