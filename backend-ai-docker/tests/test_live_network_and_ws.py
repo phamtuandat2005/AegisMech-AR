@@ -211,14 +211,20 @@ def run_all_tests():
     server_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     cmd = [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(TEST_PORT)]
     
-    # Keep this integration server isolated from Supabase and do not pipe logs
-    # without a reader: a busy Uvicorn process can fill the pipe and stop
-    # accepting the second game WebSocket, creating a false matchmaking timeout.
+    # Keep this integration server isolated from Supabase and discard child
+    # logs: inheriting a Windows console with a non-UTF-8 code page can make
+    # pytest fail while decoding Vietnamese log lines during teardown.
     live_db = os.path.join(server_dir, f".live-network-{os.getpid()}.db")
     server_env = os.environ.copy()
     server_env["APP_ENV"] = "test"
     server_env["DATABASE_URL"] = f"sqlite+aiosqlite:///{live_db}"
-    server_proc = subprocess.Popen(cmd, cwd=server_dir, env=server_env)
+    server_proc = subprocess.Popen(
+        cmd,
+        cwd=server_dir,
+        env=server_env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     print(f"[INFO] Started live test server PID {server_proc.pid} on port {TEST_PORT}...")
 
     results = []

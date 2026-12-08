@@ -29,7 +29,7 @@ from starlette.testclient import TestClient
 # Ensure app package is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.main import app, account_manager, room_manager, lobby_manager
+from app.main import app, account_manager, room_manager, lobby_manager, PlayerConnection
 from app.security import (
     create_access_token,
     decode_access_token,
@@ -342,6 +342,49 @@ def test_websocket_out_of_turn_move_rejected(client: TestClient):
             err_msg = ws_black.receive_json()
             assert err_msg["type"] == "error"
             assert "Chưa đến lượt" in err_msg["message"]
+
+
+def test_online_result_must_match_authoritative_room(client: TestClient):
+    """A player cannot submit a forged win before the room concludes."""
+    room_id = f"RESULT_ROOM_{uuid.uuid4().hex[:6].upper()}"
+    white_name = f"ResultWhite{uuid.uuid4().hex[:6]}"
+    black_name = f"ResultBlack{uuid.uuid4().hex[:6]}"
+    white_token = register_test_player(client, white_name, f"{white_name.lower()}@gmail.com")
+    room = room_manager.get_or_create_room(room_id)
+    room.assigned_roles[white_name.lower()] = "white"
+    room.assigned_roles[black_name.lower()] = "black"
+    room.players["black"] = PlayerConnection(None, "black", black_name)
+
+    start = client.post(
+        "/api/match/start",
+        json={
+            "opponent_name": black_name,
+            "is_ai": False,
+            "player_role": "white",
+            "room_id": room_id,
+        },
+        headers={"Authorization": f"Bearer {white_token}"},
+    )
+    assert start.status_code == 200
+    ticket = start.json()
+    payload = {
+        "username": white_name,
+        "opponent_name": black_name,
+        "is_ai": False,
+        "player_role": "white",
+        "result": "win",
+        "moves_count": 4,
+        "duration_sec": 10,
+        "room_id": room_id,
+        "match_id": ticket["match_id"],
+        "match_ticket": ticket["match_ticket"],
+    }
+    forged = client.post("/api/match/record", json=payload, headers={"Authorization": f"Bearer {white_token}"})
+    assert forged.status_code == 409
+
+    room.conclude("white", "resign")
+    accepted = client.post("/api/match/record", json=payload, headers={"Authorization": f"Bearer {white_token}"})
+    assert accepted.status_code == 200
 
 
 if __name__ == "__main__":

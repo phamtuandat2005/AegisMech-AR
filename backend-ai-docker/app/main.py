@@ -705,6 +705,9 @@ class ChessRoom:
         self.structured_moves: List[Dict[str, str]] = []
         self.current_turn: str = "white"
         self.is_concluded: bool = False
+        self.winner_role: Optional[str] = None
+        self.conclusion_reason: Optional[str] = None
+        self.concluded_at: Optional[float] = None
         self.board = chess.Board()
         # Server-authoritative chess clock. Clients only render/interpolate
         # these values; they cannot decide timeout or remaining time.
@@ -747,6 +750,26 @@ class ChessRoom:
         self.turn_started_at = now
         return not timed_out
 
+    def conclude(self, winner_role: Optional[str], reason: str) -> None:
+        """Freeze the server result exactly once; clients cannot choose it."""
+        if self.is_concluded:
+            return
+        if winner_role not in (None, "white", "black"):
+            raise ValueError("winner_role must be white, black, or None")
+        self.is_concluded = True
+        self.winner_role = winner_role
+        self.conclusion_reason = reason
+        self.concluded_at = time.time()
+        self.consume_active_clock()
+
+    def result_for_role(self, role: str) -> Optional[str]:
+        """Return the only result this side may submit after server conclusion."""
+        if not self.is_concluded:
+            return None
+        if self.winner_role is None:
+            return "draw"
+        return "win" if role == self.winner_role else "loss"
+
     def clock_payload(self) -> Dict[str, Any]:
         white = self.white_clock_sec
         black = self.black_clock_sec
@@ -769,6 +792,9 @@ class ChessRoom:
         self.structured_moves.clear()
         self.current_turn = "white"
         self.is_concluded = False
+        self.winner_role = None
+        self.conclusion_reason = None
+        self.concluded_at = None
         self.board.reset()
         self.configure_time_control(current_time_control)
 
@@ -797,16 +823,29 @@ class RoomManager:
         self.rooms: Dict[str, ChessRoom] = {}
 
     def get_or_create_room(self, room_id: str) -> ChessRoom:
+        self.cleanup_expired()
         if room_id not in self.rooms:
             self.rooms[room_id] = ChessRoom(room_id)
         return self.rooms[room_id]
+
+    def cleanup_expired(self, retention_sec: float = 3 * 60 * 60) -> None:
+        """Keep concluded rooms long enough for both result submissions."""
+        now = time.time()
+        expired = [
+            room_id for room_id, room in self.rooms.items()
+            if room.is_concluded and room.concluded_at and now - room.concluded_at > retention_sec
+        ]
+        for room_id in expired:
+            self.rooms.pop(room_id, None)
 
     def remove_player(self, room_id: str, role: str):
         if room_id in self.rooms:
             room = self.rooms[room_id]
             if role in room.players:
                 del room.players[role]
-            if len(room.players) == 0:
+            # Keep concluded room state briefly so /api/match/record can verify
+            # the server result after the WebSocket closes.
+            if len(room.players) == 0 and not room.is_concluded:
                 del self.rooms[room_id]
 
 room_manager = RoomManager()
@@ -1603,6 +1642,7 @@ async def start_match_api(
     Issues a cryptographic HMAC match ticket to prevent match result spoofing,
     replay attacks, and instant-win bot farming.
     """
+    room_manager.cleanup_expired()
     if req.room_id and not req.is_ai:
         room = room_manager.rooms.get(req.room_id)
         requested_role = (req.player_role or "white").strip().lower()
@@ -1667,6 +1707,23 @@ async def record_match_api(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Quyền truy cập bị từ chối (BOLA/IDOR): Bạn không được phép ghi nhận kết quả cho tài khoản '{req.username}'!"
         )
+
+    # A ranked online result must come from the authoritative room state,
+    # never from a client-provided "win" string. Aborted submissions remain
+    # available for a disconnect before the game started.
+    if req.room_id and not req.is_ai and req.result.strip().lower() != "aborted":
+        room_manager.cleanup_expired()
+        room = room_manager.rooms.get(req.room_id)
+        if room is None:
+            raise HTTPException(status_code=409, detail="Phòng đấu online đã hết hạn xác minh kết quả.")
+        assigned_role = room.assigned_roles.get(current_player.username.casefold())
+        if assigned_role != (req.player_role or "white").strip().lower():
+            raise HTTPException(status_code=403, detail="Vai trò trong phòng đấu không khớp tài khoản.")
+        expected_result = room.result_for_role(assigned_role)
+        if expected_result is None:
+            raise HTTPException(status_code=409, detail="Trận đấu chưa có kết quả do máy chủ xác nhận.")
+        if req.result.strip().lower() != expected_result:
+            raise HTTPException(status_code=400, detail="Kết quả trận đấu không khớp trạng thái máy chủ.")
 
     # 2. Anti-Cheat & Replay Protection: every result requires a persisted,
     # one-use ticket bound to the exact opponent, mode and side.
@@ -2149,9 +2206,9 @@ async def chess_multiplayer_ws(
             if msg_type in ("ping", "heartbeat"):
                 await presence_manager.touch_heartbeat(player_name)
                 if not room.is_concluded and not room.consume_active_clock():
-                    room.is_concluded = True
                     timed_out_role = room.current_turn
                     winner_role = "black" if timed_out_role == "white" else "white"
+                    room.conclude(winner_role, "timeout")
                     timeout_payload = {
                         "type": "game_timeout",
                         "timed_out_role": timed_out_role,
@@ -2189,9 +2246,9 @@ async def chess_multiplayer_ws(
                 # avoid a timeout.
                 move_now = time.monotonic()
                 if not room.consume_active_clock(move_now):
-                    room.is_concluded = True
                     timed_out_role = role
                     winner_role = "black" if role == "white" else "white"
+                    room.conclude(winner_role, "timeout")
                     timeout_payload = {
                         "type": "game_timeout",
                         "timed_out_role": timed_out_role,
@@ -2260,15 +2317,33 @@ async def chess_multiplayer_ws(
                     except Exception:
                         pass
 
+                if room.board.is_game_over():
+                    winner_role = role if room.board.is_checkmate() else None
+                    room.conclude(winner_role, "checkmate" if winner_role else "draw")
+                    game_over_payload = {
+                        "type": "game_over",
+                        "result": "draw" if winner_role is None else "win",
+                        "winner_role": winner_role or "",
+                        "reason": room.conclusion_reason,
+                        **room.clock_payload(),
+                    }
+                    for p in list(room.players.values()):
+                        try:
+                            await p.websocket.send_json(game_over_payload)
+                        except Exception:
+                            pass
+
             elif msg_type == "resign":
-                room.is_concluded = True
                 opponent_role = "black" if role == "white" else "white"
+                room.conclude(opponent_role, "resign")
                 opponent = room.players.get(opponent_role)
                 if opponent:
                     try:
                         await opponent.websocket.send_json({
                             "type": "opponent_resigned",
                             "role": role,
+                            "winner_role": opponent_role,
+                            "result": "win",
                             "name": player_name,
                             "message": f"Đối thủ '{player_name}' đã đầu hàng!"
                         })

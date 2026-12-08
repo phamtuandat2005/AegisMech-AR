@@ -60,6 +60,8 @@ namespace MechChess.Multiplayer
         public float clock_black;
         public string timed_out_role;
         public string winner_role;
+        public string result;
+        public string reason;
         public string message;
         public string by_role;
         public int player_count;
@@ -1098,6 +1100,24 @@ namespace MechChess.Multiplayer
                                     winner,
                                     packet.message ?? "Hết thời gian!",
                                     isDraw: false,
+                                    isAborted: false);
+                            }
+                            Disconnect();
+                            break;
+
+                        case "game_over":
+                            HasBothPlayers = false;
+                            IsOnlineMatch = false;
+                            if (UIManager2D.Instance != null)
+                            {
+                                bool isDraw = string.Equals(packet.result, "draw", StringComparison.OrdinalIgnoreCase);
+                                PieceColor winner = string.Equals(packet.winner_role, "black", StringComparison.OrdinalIgnoreCase)
+                                    ? PieceColor.Black
+                                    : PieceColor.White;
+                                UIManager2D.Instance.TriggerGameOver(
+                                    winner,
+                                    packet.reason ?? "Trận đấu đã kết thúc.",
+                                    isDraw: isDraw,
                                     isAborted: false);
                             }
                             Disconnect();

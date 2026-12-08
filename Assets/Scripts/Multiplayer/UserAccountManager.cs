@@ -1143,11 +1143,17 @@ namespace MechChess.Multiplayer
             if (isOnlineMatch && !isAi)
                 eloDelta = 0;
 
-            // Grant gold reward & exp
-            AddGold(goldGain);
-            AddExp(expGain);
+            bool serverAuthoritativeOnline = isOnlineMatch && !isAi && !string.IsNullOrEmpty(CurrentUsername);
 
-            if (result != "aborted")
+            // Ranked online rewards are granted only after the backend accepts
+            // the signed ticket and authoritative room result.
+            if (!serverAuthoritativeOnline)
+            {
+                AddGold(goldGain);
+                AddExp(expGain);
+            }
+
+            if (result != "aborted" && !serverAuthoritativeOnline)
             {
                 if (isAi)
                 {
@@ -1252,6 +1258,7 @@ namespace MechChess.Multiplayer
         private IEnumerator RecordMatchRoutine(string result, string opponentName, bool isAi, string role, int moves, float durationSec, int opponentElo, int localEloDelta, int localGoldGain, int localExpGain, string[] uciMoves, string[] sanMoves, string pgn, MatchHistoryItem localItem, Action<bool, MatchRecordResponse> onComplete)
         {
             string url = $"{backendApiBaseUrl.TrimEnd('/')}/api/match/record";
+            bool serverAuthoritativeOnline = !isAi && !string.IsNullOrEmpty(CurrentMatchRoomId);
             float safeDuration = Mathf.Max(5f, durationSec);
             int safeMoves = Mathf.Max(1, moves);
 
@@ -1380,7 +1387,17 @@ namespace MechChess.Multiplayer
                     }
                 }
 
-                // Fallback offline / token refresh progression: ALWAYS apply and save to PlayerPrefs
+                // Never award a ranked online result locally when the backend
+                // is unavailable. Keep the ticket and local history so the
+                // result can be retried instead of diverging from Supabase.
+                if (serverAuthoritativeOnline)
+                {
+                    Debug.LogWarning($"[UserAccount] Online match result pending backend sync ({req.error}).");
+                    onComplete?.Invoke(false, null);
+                    yield break;
+                }
+
+                // Offline / local progression is safe only for non-ranked modes.
                 Debug.LogWarning($"[UserAccount] Match recording offline/local sync ({req.error}): applying local state.");
                 if (CurrentProfile == null)
                 {
