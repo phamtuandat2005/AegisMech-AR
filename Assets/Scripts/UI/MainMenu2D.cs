@@ -11851,8 +11851,10 @@ namespace MechChess.UI
             mnRt.sizeDelta = new Vector2(600f, 36f);
 
             _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Nhập tên bạn bè (vd: DatIT, PhamVaA)...", "Enter friend name (e.g. DatIT, PhamVaA)..."), new Vector2(-75f, 145f), new Vector2(390f, 48f), font);
+            if (_friendTargetInput != null)
+                _friendTargetInput.onEndEdit.AddListener(SearchFriendDirectory);
 
-            CreateMenuActionButton(cardObj.transform, "BtnSendInvite", AegisLocalization.T("MỜI ĐẤU", "INVITE"), new Vector2(215f, 145f), new Vector2(130f, 48f), ColGoldCta, ColDarkBtnText, 18, () =>
+            CreateMenuActionButton(cardObj.transform, "BtnSendInvite", AegisLocalization.T("THÊM BẠN", "ADD FRIEND"), new Vector2(215f, 145f), new Vector2(130f, 48f), ColGoldCta, ColDarkBtnText, 18, () =>
             {
                 if (_friendTargetInput != null) SendFriendRequest(_friendTargetInput.text);
             }, font, ColGoldBorder, 1.5f);
@@ -11883,6 +11885,66 @@ namespace MechChess.UI
             CreateMenuActionButton(cardObj.transform, "BtnCloseFriendModal", AegisLocalization.T("ĐÓNG", "CLOSE"), new Vector2(0f, -240f), new Vector2(180f, 42f), ColAntiqueBrown, new Color(1f, 0.90f, 0.64f), 16, () => _friendModal.SetActive(false), font, ColGoldBorder, 1.2f);
 
             _friendModal.SetActive(false);
+        }
+
+        private void SearchFriendDirectory(string query)
+        {
+            string cleanQuery = query == null ? "" : query.Trim();
+            if (cleanQuery.Length < 3)
+            {
+                UpdateOnlinePlayersUI(OnlineMultiplayerManager.Instance?.CachedOnlinePlayers);
+                return;
+            }
+            OnlineMultiplayerManager.Instance?.SearchPlayers(cleanQuery, UpdateFriendSearchResults);
+        }
+
+        private void UpdateFriendSearchResults(List<PlayerSearchResult> results)
+        {
+            if (_onlinePlayersContainer == null) return;
+            foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
+            _onlinePlayerRowObjs.Clear();
+
+            Font font = GetDefaultFont();
+            if (results == null || results.Count == 0)
+            {
+                CreateTextComp(_onlinePlayersContainer, "Không tìm thấy người chơi phù hợp.", 16, FontStyle.Italic, ColTextMuted, font, new Vector2(0f, -40f), new Vector2(520f, 40f));
+                return;
+            }
+
+            for (int i = 0; i < Mathf.Min(results.Count, 10); i++)
+            {
+                PlayerSearchResult player = results[i];
+                if (player == null) continue;
+                GameObject rowObj = new GameObject($"SearchPlayerRow_{i}");
+                rowObj.transform.SetParent(_onlinePlayersContainer, false);
+                Image rowBg = rowObj.AddComponent<Image>();
+                rowBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(580, 44, 12f, new Color(0.06f, 0.12f, 0.22f, 0.9f), ColMutedBorder, 1f);
+                rowBg.type = Image.Type.Sliced;
+                RectTransform rowRt = rowObj.GetComponent<RectTransform>();
+                rowRt.anchoredPosition = new Vector2(0f, -30f - i * 55f);
+                rowRt.sizeDelta = new Vector2(580f, 44f);
+
+                string status = player.is_online ? "● ONLINE" : "○ OFFLINE";
+                Color statusColor = player.is_online ? new Color(0.25f, 0.85f, 0.45f) : ColTextMuted;
+                CreateTextComp(rowObj.transform, $"{player.username}  •  Elo {player.elo}  •  {status}", 16, FontStyle.Bold, statusColor, font, new Vector2(-80f, 0f), new Vector2(390f, 30f));
+
+                string targetName = player.username;
+                if (player.is_online)
+                {
+                    CreateMenuActionButton(rowObj.transform, "BtnChallenge", "THÁCH ĐẤU", new Vector2(215f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 14, () =>
+                    {
+                        SendFriendChallenge(targetName);
+                    }, font, ColGoldBorder, 1.2f);
+                }
+                else
+                {
+                    CreateMenuActionButton(rowObj.transform, "BtnAddFriend", "THÊM BẠN", new Vector2(215f, 0f), new Vector2(120f, 34f), ColGlassFill, ColTextMuted, 14, () =>
+                    {
+                        SendFriendRequest(targetName);
+                    }, font, ColMutedBorder, 1.2f);
+                }
+                _onlinePlayerRowObjs.Add(rowObj);
+            }
         }
 
         private void SendFriendRequest(string targetName)
