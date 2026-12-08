@@ -217,7 +217,7 @@ class LichessSeekRequest(BaseModel):
     time: int = Field(10, ge=1, le=180, description="Base clock minutes")
     increment: int = Field(0, ge=0, le=180, description="Increment seconds")
     rated: bool = Field(True, description="Whether the game is rated")
-    use_rating_range: bool = Field(True, description="Constrain Lichess opponent rating around Aegis Elo")
+    use_rating_range: bool = Field(False, description="Optional custom rating range; Lichess normally matches by its own rating system")
     rating_spread: int = Field(200, ge=50, le=500, description="Max Elo spread +/- around target Elo")
     target_elo: Optional[int] = Field(None, ge=400, le=3000, description="Optional client Aegis Elo fallback when DB stats unavailable")
 
