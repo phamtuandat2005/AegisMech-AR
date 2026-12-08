@@ -23,7 +23,7 @@ logger = logging.getLogger("MechChessAI.Database")
 # The container entrypoint runs ``alembic upgrade head`` before Uvicorn. Keep
 # the expected revision here so a manually started production process fails
 # fast instead of serving requests against a partially migrated schema.
-ALEMBIC_HEAD = "4d8b2f6c1a77"
+ALEMBIC_HEAD = "5f1e2a7b9c44"
 
 # Create Async Engine
 engine = create_async_engine(DATABASE_URL, **get_engine_args())
