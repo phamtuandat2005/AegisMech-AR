@@ -44,7 +44,7 @@ def test_friend_request_must_be_accepted_before_friendship(client: TestClient):
     assert client.get("/api/friends", headers=sender_headers).json()["friends"] == []
     incoming = client.get("/api/friends/requests", headers=receiver_headers)
     assert incoming.status_code == 200
-    assert incoming.json()[0]["username"] == sender
+    assert incoming.json()["requests"][0]["username"] == sender
 
     accept_response = client.post(
         f"/api/friends/requests/{request_id}/respond",

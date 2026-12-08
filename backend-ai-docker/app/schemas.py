@@ -81,6 +81,10 @@ class FriendRequestResponse(BaseModel):
     status: str
     created_at: str
 
+
+class FriendRequestsListResponse(BaseModel):
+    requests: List[FriendRequestResponse]
+
 class MatchStartRequest(BaseModel):
     opponent_name: Optional[str] = "Cyber AI"
     is_ai: Optional[bool] = False

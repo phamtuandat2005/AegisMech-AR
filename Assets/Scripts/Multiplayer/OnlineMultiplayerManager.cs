@@ -37,6 +37,22 @@ namespace MechChess.Multiplayer
     }
 
     [Serializable]
+    internal class FriendRequestsResponse
+    {
+        public FriendRequestInfo[] requests;
+    }
+
+    [Serializable]
+    internal class FriendRequestInfo
+    {
+        public string id;
+        public string username;
+        public int elo;
+        public bool is_online;
+        public string status;
+    }
+
+    [Serializable]
     internal class FriendUsernameRequest
     {
         public string username;
@@ -719,11 +735,37 @@ namespace MechChess.Multiplayer
                     if (payload != null && payload.friends != null)
                         CachedFriends.AddRange(payload.friends);
                     OnFriendsUpdatedEvent?.Invoke(CachedFriends);
+                    RefreshPendingFriendRequests();
                 }
                 catch (Exception ex)
                 {
                     Debug.LogWarning($"[OnlineMultiplayer] Friend list parse failed: {ex.Message}");
                 }
+            }
+        }
+
+        private void RefreshPendingFriendRequests()
+        {
+            StartCoroutine(RefreshPendingFriendRequestsRoutine());
+        }
+
+        private System.Collections.IEnumerator RefreshPendingFriendRequestsRoutine()
+        {
+            string baseUrl = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.backendApiBaseUrl
+                : "https://aegismech-ar.onrender.com";
+            using (UnityWebRequest req = UnityWebRequest.Get($"{baseUrl.TrimEnd('/')}/api/friends/requests"))
+            {
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                    req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+                if (req.result != UnityWebRequest.Result.Success) yield break;
+                FriendRequestsResponse payload = null;
+                try { payload = JsonUtility.FromJson<FriendRequestsResponse>(req.downloadHandler.text); } catch { }
+                if (payload?.requests == null || payload.requests.Length == 0) yield break;
+                FriendRequestInfo request = payload.requests[0];
+                OnFriendRequestReceivedEvent?.Invoke(request.username, request.elo, request.id);
             }
         }
 

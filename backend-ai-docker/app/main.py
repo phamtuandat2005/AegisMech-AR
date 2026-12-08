@@ -75,7 +75,8 @@ from app.schemas import (
     FriendRequestRespond,
     FriendResponse,
     FriendListResponse,
-    FriendRequestResponse
+    FriendRequestResponse,
+    FriendRequestsListResponse
 )
 from app.chess_analyzer import analyze_chess_game
 from app.presence import presence_manager, PlayerStatus, PresenceClient
@@ -1943,7 +1944,7 @@ async def get_friends_api(
     return FriendListResponse(friends=friends, incoming_requests=int(incoming_count or 0))
 
 
-@app.get("/api/friends/requests", response_model=List[FriendRequestResponse])
+@app.get("/api/friends/requests", response_model=FriendRequestsListResponse)
 async def get_friend_requests_api(
     current_user: Player = Depends(get_current_player),
     db: AsyncSession = Depends(get_db),
@@ -1963,7 +1964,7 @@ async def get_friend_requests_api(
     if sender_ids:
         sender_rows = await db.scalars(select(Player).where(Player.id.in_(sender_ids)))
         senders = {player.id: player for player in sender_rows.all()}
-    return [
+    pending_requests = [
         FriendRequestResponse(
             id=str(item.id),
             username=senders[item.sender_id].username,
@@ -1975,6 +1976,7 @@ async def get_friend_requests_api(
         for item in request_rows
         if item.sender_id in senders
     ]
+    return FriendRequestsListResponse(requests=pending_requests)
 
 
 @app.post("/api/friends/requests", response_model=FriendRequestResponse, status_code=201)
