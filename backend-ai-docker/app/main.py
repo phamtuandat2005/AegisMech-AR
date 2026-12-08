@@ -886,6 +886,7 @@ async def matchmaking_background_loop():
     try:
         while True:
             await asyncio.sleep(1.5)
+            room_manager.cleanup_expired()
             match = await presence_manager.try_match_players()
             if match:
                 p1, p2, room_id = match
@@ -1906,6 +1907,7 @@ def get_active_rooms():
     """
     Returns active multiplayer rooms and player counts.
     """
+    room_manager.cleanup_expired()
     return {
         "active_rooms": [
             {
