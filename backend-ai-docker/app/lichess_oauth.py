@@ -47,6 +47,7 @@ from app.security import (
     generate_pkce_pair,
     get_current_player,
 )
+from app.rating import DEFAULT_RATING_DEVIATION, DEFAULT_VOLATILITY
 
 logger = logging.getLogger("MechChessLichessOAuth")
 
@@ -187,6 +188,17 @@ def _extract_perfs(profile_json: dict) -> Tuple[int, int, int]:
     blitz = int((perfs.get("blitz") or {}).get("rating") or 1500)
     classical = int((perfs.get("classical") or {}).get("rating") or 1500)
     return rapid, blitz, classical
+
+
+def _seed_aegis_rating_from_lichess(player: Player, rapid_rating: int) -> None:
+    """Use Lichess Rapid as the unified Aegis starting point once only."""
+    stats = player.stats
+    if not stats or stats.matches_played != 0 or not stats.is_provisional:
+        return
+    stats.elo = max(100, min(3000, int(rapid_rating or 1500)))
+    stats.highest_elo = max(stats.highest_elo, stats.elo)
+    stats.rating_deviation = DEFAULT_RATING_DEVIATION
+    stats.volatility = DEFAULT_VOLATILITY
 
 
 def _render_oauth_result_html(
@@ -692,6 +704,8 @@ async def get_lichess_account(
             except Exception:
                 pass
 
+    _seed_aegis_rating_from_lichess(player, acc.rapid_rating)
+    await db.commit()
     return _format_account_response(acc)
 
 
@@ -743,6 +757,7 @@ async def lichess_verify_and_sync(
                 acc.blitz_rating = blitz
                 acc.classical_rating = classical
                 acc.token_status = "active"
+                _seed_aegis_rating_from_lichess(player, rapid)
                 await db.commit()
                 return LichessVerifyResponse(
                     success=True,

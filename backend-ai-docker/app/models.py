@@ -86,7 +86,16 @@ class PlayerStats(Base):
         Uuid(as_uuid=True), ForeignKey("players.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
     )
     elo: Mapped[int] = mapped_column(
-        Integer, default=400, index=True, nullable=False
+        Integer, default=1500, index=True, nullable=False
+    )
+    rating_deviation: Mapped[float] = mapped_column(
+        Float, default=350.0, nullable=False
+    )
+    volatility: Mapped[float] = mapped_column(
+        Float, default=0.06, nullable=False
+    )
+    is_provisional: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
     )
     matches_played: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False
@@ -104,7 +113,7 @@ class PlayerStats(Base):
         Integer, default=0, nullable=False
     )
     highest_elo: Mapped[int] = mapped_column(
-        Integer, default=400, nullable=False
+        Integer, default=1500, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), onupdate=func.now(), nullable=False

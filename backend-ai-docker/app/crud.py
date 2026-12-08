@@ -16,6 +16,11 @@ from sqlalchemy.orm import selectinload
 from app.models import Player, PlayerStats, MatchHistory
 from app.security import hash_password, verify_password
 from app.chess_analyzer import analyze_chess_game
+from app.rating import (
+    DEFAULT_RATING_DEVIATION,
+    DEFAULT_VOLATILITY,
+    update_rating,
+)
 from app.schemas import (
     PlayerProfileResponse, PlayerStatsResponse, MatchHistoryItemResponse,
     MatchRecordRequest, MatchRecordResponse, LeaderboardItemResponse
@@ -105,12 +110,12 @@ async def register_or_login_player(
 
             new_stats = PlayerStats(
                 player_id=new_player.id,
-                elo=400,
+                elo=1500,
                 matches_played=0,
                 wins=0,
                 losses=0,
                 draws=0,
-                highest_elo=400
+                highest_elo=1500
             )
             session.add(new_stats)
             new_player.stats = new_stats
@@ -135,7 +140,7 @@ async def register_or_login_player(
 
             # Ensure stats exist
             if not existing_player.stats:
-                stats = PlayerStats(player_id=existing_player.id, elo=400, highest_elo=400)
+                stats = PlayerStats(player_id=existing_player.id, elo=1500, highest_elo=1500)
                 session.add(stats)
                 existing_player.stats = stats
                 await session.commit()
@@ -160,7 +165,7 @@ async def register_or_login_player(
                 existing_player.updated_at = datetime.now(timezone.utc)
 
         if not existing_player.stats:
-            stats = PlayerStats(player_id=existing_player.id, elo=400, highest_elo=400)
+            stats = PlayerStats(player_id=existing_player.id, elo=1500, highest_elo=1500)
             session.add(stats)
             existing_player.stats = stats
 
@@ -192,12 +197,12 @@ async def register_or_login_player(
 
     new_stats = PlayerStats(
         player_id=new_player.id,
-        elo=400,
+        elo=1500,
         matches_played=0,
         wins=0,
         losses=0,
         draws=0,
-        highest_elo=400
+        highest_elo=1500
     )
     session.add(new_stats)
     new_player.stats = new_stats
@@ -221,7 +226,7 @@ async def register_or_login_google_player(
         if picture and (not existing_player.avatar_url or existing_player.avatar_url == "profile_avatar_round.png"):
             existing_player.avatar_url = picture
         if not existing_player.stats:
-            stats = PlayerStats(player_id=existing_player.id, elo=400, highest_elo=400)
+            stats = PlayerStats(player_id=existing_player.id, elo=1500, highest_elo=1500)
             session.add(stats)
             existing_player.stats = stats
         await session.commit()
@@ -255,12 +260,12 @@ async def register_or_login_google_player(
 
     new_stats = PlayerStats(
         player_id=new_player.id,
-        elo=400,
+        elo=1500,
         matches_played=0,
         wins=0,
         losses=0,
         draws=0,
-        highest_elo=400
+        highest_elo=1500
     )
     session.add(new_stats)
     new_player.stats = new_stats
@@ -271,7 +276,7 @@ async def register_or_login_google_player(
 
 def format_profile_response(player: Player) -> PlayerProfileResponse:
     stats = player.stats
-    elo = stats.elo if stats else 400
+    elo = stats.elo if stats else 1500
     matches_played = stats.matches_played if stats else 0
     wins = stats.wins if stats else 0
     losses = stats.losses if stats else 0
@@ -366,7 +371,7 @@ async def record_match_result(
         return False, f"Người chơi '{data.username}' không tồn tại trong hệ thống!", {}
 
     if not player.stats:
-        player.stats = PlayerStats(player_id=player.id, elo=400, highest_elo=400)
+        player.stats = PlayerStats(player_id=player.id, elo=1500, highest_elo=1500)
         session.add(player.stats)
 
     res_clean = data.result.strip().lower()
@@ -381,10 +386,12 @@ async def record_match_result(
     else:
         # Determine opponent Elo for dynamic Playchess calculation
         opp_elo = getattr(data, "opponent_elo", None)
+        opp_rating_deviation = DEFAULT_RATING_DEVIATION
         if opp_elo is None and data.opponent_name and not data.is_ai:
             opp_player = await get_player_by_username(session, data.opponent_name)
             if opp_player and opp_player.stats:
                 opp_elo = opp_player.stats.elo
+                opp_rating_deviation = opp_player.stats.rating_deviation
 
         if opp_elo is None:
             # Default: equal rating
@@ -453,6 +460,25 @@ async def record_match_result(
     if data.is_ai or res_clean == "aborted":
         elo_change = 0
 
+    # Human ranked games use Glicko-2, while the UI/API continue to call the
+    # displayed rating "Elo" for backwards compatibility.
+    if not data.is_ai and res_clean != "aborted":
+        score = {"win": 1.0, "loss": 0.0, "draw": 0.5}[res_clean]
+        old_elo = player.stats.elo
+        new_rating, new_rd, new_volatility = update_rating(
+            rating=old_elo,
+            rating_deviation=player.stats.rating_deviation or DEFAULT_RATING_DEVIATION,
+            volatility=player.stats.volatility or DEFAULT_VOLATILITY,
+            opponent_rating=opp_elo,
+            opponent_rating_deviation=opp_rating_deviation,
+            score=score,
+        )
+        player.stats.elo = max(100, int(round(new_rating)))
+        player.stats.rating_deviation = new_rd
+        player.stats.volatility = new_volatility
+        player.stats.is_provisional = new_rd >= 110.0 or player.stats.matches_played < 30
+        elo_change = player.stats.elo - old_elo
+
     # Update stats
     if res_clean != "aborted":
         player.stats.matches_played += 1
@@ -465,7 +491,8 @@ async def record_match_result(
         else:
             player.stats.draws += 1
 
-    player.stats.elo = max(100, player.stats.elo + elo_change)
+    if data.is_ai or res_clean == "aborted":
+        player.stats.elo = max(100, player.stats.elo + elo_change)
     if player.stats.elo > player.stats.highest_elo:
         player.stats.highest_elo = player.stats.elo
     player.stats.updated_at = datetime.now(timezone.utc)
