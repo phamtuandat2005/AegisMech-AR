@@ -74,3 +74,10 @@ def test_duplicate_friend_request_is_rejected(client: TestClient):
     )
     assert first.status_code == 201
     assert second.status_code == 409
+
+
+def test_player_search_returns_partial_matches(client: TestClient):
+    username, _ = _register(client, "Qzx")
+    response = client.get("/api/players/search", params={"query": username[-6:]})
+    assert response.status_code == 200
+    assert any(item["username"].casefold() == username.casefold() for item in response.json()["matches"])
