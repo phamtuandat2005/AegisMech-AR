@@ -980,7 +980,10 @@ namespace MechChess.Multiplayer
                 }
             }
 
-            float timeout = 120f;
+            // The backend seek request can wait up to 125 seconds. Poll a bit
+            // longer so a match created near the upstream timeout is not lost
+            // between the polling coroutine and the seek request.
+            float timeout = 140f;
             float startTime = Time.unscaledTime;
 
             while (!IsInLichessMatch && IsSeekingMatch && (Time.unscaledTime - startTime < timeout))
@@ -1041,6 +1044,16 @@ namespace MechChess.Multiplayer
                     }
                 }
                 yield return new WaitForSecondsRealtime(1.5f);
+            }
+
+            if (!IsInLichessMatch && IsSeekingMatch && (Time.unscaledTime - startTime >= timeout))
+            {
+                IsSeekingMatch = false;
+                AbortPendingSeekHttp();
+                onComplete?.Invoke(false, AegisLocalization.T(
+                    "Không tìm thấy đối thủ Lichess trong thời gian chờ. Bạn có thể thử ghép lại.",
+                    "No Lichess opponent was found before the search timeout. You can try again."
+                ));
             }
         }
 
