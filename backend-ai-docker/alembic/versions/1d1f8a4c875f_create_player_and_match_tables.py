@@ -71,7 +71,7 @@ def upgrade() -> None:
             sa.Column('match_code', sa.String(length=64), nullable=False),
             sa.Column('player_id', sa.Uuid(), nullable=False),
             sa.Column('opponent_name', sa.String(length=100), server_default='Cyber AI', nullable=False),
-            sa.Column('is_ai', sa.Boolean(), server_default='0', nullable=False),
+            sa.Column('is_ai', sa.Boolean(), server_default=sa.false(), nullable=False),
             sa.Column('player_role', sa.String(length=10), server_default='white', nullable=False),
             sa.Column('result', sa.String(length=10), nullable=False),
             sa.Column('score', sa.String(length=10), server_default='1 - 0', nullable=False),

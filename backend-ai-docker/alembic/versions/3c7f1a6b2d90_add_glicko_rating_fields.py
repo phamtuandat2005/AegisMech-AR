@@ -40,7 +40,9 @@ def upgrade() -> None:
     )
     op.execute(
         sa.text(
-            "UPDATE player_stats SET is_provisional = CASE WHEN matches_played < 30 THEN 1 ELSE 0 END"
+            "UPDATE player_stats "
+            "SET is_provisional = CASE "
+            "WHEN matches_played < 30 THEN TRUE ELSE FALSE END"
         )
     )
 
