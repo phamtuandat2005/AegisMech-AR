@@ -238,22 +238,15 @@ def test_instant_win_farming_rejected(client: TestClient):
 # 4. PII MASKING & DATA PROTECTION TESTS
 # =============================================================================
 
-def test_pii_masking_for_unauthenticated_and_third_parties(client: TestClient):
-    """
-    When profile is viewed by an unauthenticated caller or a third party,
-    the Gmail address must be masked. Only the profile owner sees full email.
-    """
+def test_profile_access_is_owner_only(client: TestClient):
+    """Profile data requires authentication and is restricted to its owner."""
     u = f"privacy{uuid.uuid4().hex[:6]}"
     g = f"{u}@gmail.com"
     token_owner = register_test_player(client, u, g)
 
-    # 1. Unauthenticated query
+    # 1. Unauthenticated query is rejected before any profile data is returned.
     res_public = client.get(f"/api/player/profile?username={u}")
-    assert res_public.status_code == 200
-    pub_data = res_public.json()
-    assert "@gmail.com" in pub_data["gmail"]
-    assert "***" in pub_data["gmail"] # Email is masked
-    assert pub_data["gmail"] != g
+    assert res_public.status_code == 401
 
     # 2. Authenticated query by owner
     headers_owner = {"Authorization": f"Bearer {token_owner}"}
@@ -262,14 +255,12 @@ def test_pii_masking_for_unauthenticated_and_third_parties(client: TestClient):
     owner_data = res_owner.json()
     assert owner_data["gmail"] == g # Full email visible to owner
 
-    # 3. Authenticated query by another user
+    # 3. Authenticated query by another user is forbidden.
     u2 = f"other{uuid.uuid4().hex[:6]}"
     token_other = register_test_player(client, u2, f"{u2}@gmail.com")
     headers_other = {"Authorization": f"Bearer {token_other}"}
     res_third_party = client.get(f"/api/player/profile?username={u}", headers=headers_other)
-    assert res_third_party.status_code == 200
-    third_party_data = res_third_party.json()
-    assert "***" in third_party_data["gmail"] # Email is masked for third parties
+    assert res_third_party.status_code == 403
 
 
 # =============================================================================

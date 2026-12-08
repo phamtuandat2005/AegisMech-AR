@@ -82,7 +82,10 @@ def test_live_endpoints():
         print(f"[PASS] POST /api/match/record -> +{match_res['elo_change']} Elo (New: {match_res['new_elo']}), +{match_res['gold_gained']} Gold, +{match_res['exp_gained']} EXP")
 
         # 6. Match History
-        r_hist = client.get(f"/api/player/history?username={user_data['username']}&limit=5")
+        r_hist = client.get(
+            f"/api/player/history?username={user_data['username']}&limit=5",
+            headers=auth_headers
+        )
         assert r_hist.status_code == 200
         history_res = r_hist.json()
         assert history_res["total"] >= 1
