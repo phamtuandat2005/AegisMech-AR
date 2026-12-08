@@ -1735,19 +1735,28 @@ def get_matchmaking_status():
     }
 
 @app.get("/api/players/search")
-def search_players(query: str):
-    q = query.strip().lower()
+async def search_players(query: str, db: AsyncSession = Depends(get_db)):
+    """Search registered players and explicitly report current presence state."""
+    q = query.strip()
+    if len(q) < 3:
+        return {"matches": []}
+
+    result = await db.execute(
+        select(Player)
+        .where(Player.username.ilike(f"%{q}%"))
+        .order_by(Player.username)
+        .limit(10)
+    )
     matches = []
-    for lower_u, g in account_manager.usernames.items():
-        if q in lower_u:
-            user = account_manager.users.get(g, {})
-            is_online = lower_u in presence_manager.clients
-            matches.append({
-                "username": user.get("username", lower_u),
-                "elo": user.get("elo", 1500),
-                "is_online": is_online
-            })
-    return {"matches": matches[:10]}
+    for player in result.scalars().all():
+        client = presence_manager.clients.get(player.username.casefold())
+        matches.append({
+            "username": player.username,
+            "elo": player.stats.elo if player.stats else 1500,
+            "is_online": client is not None,
+            "status": client.status.value if client else "offline",
+        })
+    return {"matches": matches}
 
 @app.get("/api/rooms")
 def get_active_rooms():

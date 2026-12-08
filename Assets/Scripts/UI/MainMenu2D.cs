@@ -11882,11 +11882,27 @@ namespace MechChess.UI
                 if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T("<color=#EF4444>Bạn không thể tự thách đấu chính mình!</color>", "<color=#EF4444>You cannot challenge yourself!</color>");
                 return;
             }
-            if (OnlineMultiplayerManager.Instance != null)
+            if (OnlineMultiplayerManager.Instance == null) return;
+
+            string requestedName = targetName.Trim();
+            if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T("<color=#B99A61>Đang tìm người chơi...</color>", "<color=#B99A61>Searching for player...</color>");
+            OnlineMultiplayerManager.Instance.SearchPlayers(requestedName, matches =>
             {
-                OnlineMultiplayerManager.Instance.SendFriendInvite(targetName.Trim());
-                if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T($"<color=#B99A61>Đang gửi lời mời thách đấu tới '{targetName.Trim()}'...</color>", $"<color=#B99A61>Sending challenge invite to '{targetName.Trim()}'...</color>");
-            }
+                var found = matches.Find(p => p != null && p.username.Equals(requestedName, StringComparison.OrdinalIgnoreCase));
+                if (found == null)
+                {
+                    if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T("<color=#EF4444>Không tìm thấy người chơi này.</color>", "<color=#EF4444>Player not found.</color>");
+                    return;
+                }
+                if (!found.is_online)
+                {
+                    if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T("<color=#EF4444>Người chơi đang offline, không thể thách đấu.</color>", "<color=#EF4444>This player is offline and cannot be challenged.</color>");
+                    return;
+                }
+
+                OnlineMultiplayerManager.Instance.SendFriendInvite(found.username);
+                if (_friendStatusTxt != null) _friendStatusTxt.text = AegisLocalization.T($"<color=#B99A61>Đang gửi lời mời tới '{found.username}'...</color>", $"<color=#B99A61>Sending invite to '{found.username}'...</color>");
+            });
         }
 
         private void UpdateOnlinePlayersUI(List<OnlinePlayerInfo> players)

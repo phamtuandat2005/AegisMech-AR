@@ -21,6 +21,21 @@ namespace MechChess.Multiplayer
     }
 
     [Serializable]
+    public class PlayerSearchResult
+    {
+        public string username;
+        public int elo;
+        public bool is_online;
+        public string status;
+    }
+
+    [Serializable]
+    private class PlayerSearchResponse
+    {
+        public PlayerSearchResult[] matches;
+    }
+
+    [Serializable]
     public class OnlinePlayerListPacket
     {
         public string type;
@@ -591,6 +606,42 @@ namespace MechChess.Multiplayer
             if (UIManager2D.Instance != null)
             {
                 UIManager2D.Instance.RecordMove($"[MỜI BẠN] Đã gửi lời mời thách đấu tới người chơi: {cleanTarget}...");
+            }
+        }
+
+        public void SearchPlayers(string query, Action<List<PlayerSearchResult>> onComplete)
+        {
+            StartCoroutine(SearchPlayersRoutine(query, onComplete));
+        }
+
+        private System.Collections.IEnumerator SearchPlayersRoutine(string query, Action<List<PlayerSearchResult>> onComplete)
+        {
+            string baseUrl = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.backendApiBaseUrl
+                : "https://aegismech-ar.onrender.com";
+            string url = $"{baseUrl.TrimEnd('/')}/api/players/search?query={UnityWebRequest.EscapeURL(query.Trim())}";
+            using (UnityWebRequest req = UnityWebRequest.Get(url))
+            {
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                    req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+
+                var results = new List<PlayerSearchResult>();
+                if (req.result == UnityWebRequest.Result.Success)
+                {
+                    try
+                    {
+                        var payload = JsonUtility.FromJson<PlayerSearchResponse>(req.downloadHandler.text);
+                        if (payload != null && payload.matches != null)
+                            results.AddRange(payload.matches);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning($"[OnlineMultiplayer] Player search parse failed: {ex.Message}");
+                    }
+                }
+                onComplete?.Invoke(results);
             }
         }
 
