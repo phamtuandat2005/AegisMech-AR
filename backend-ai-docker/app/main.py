@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
-from app.database import check_database_connection, get_db, init_db
+from app.database import check_database_connection, close_database, get_db, init_db
 from app import crud
 from app.config import (
     ALLOWED_ORIGINS,
@@ -116,9 +116,16 @@ async def lifespan(app: FastAPI):
     await init_db()
     presence_manager.start_background_task()
     matchmaking_task = asyncio.create_task(matchmaking_background_loop())
-    yield
-    matchmaking_task.cancel()
-    presence_manager.stop_background_task()
+    try:
+        yield
+    finally:
+        matchmaking_task.cancel()
+        try:
+            await matchmaking_task
+        except asyncio.CancelledError:
+            pass
+        presence_manager.stop_background_task()
+        await close_database()
 
 app = FastAPI(
     title="3D Mech AR Chess - AI & Computer Vision Backend",

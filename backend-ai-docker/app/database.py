@@ -54,6 +54,11 @@ async def check_database_connection() -> None:
         await connection.execute(text("SELECT 1"))
 
 
+async def close_database() -> None:
+    """Dispose the async engine cleanly during application shutdown."""
+    await engine.dispose()
+
+
 async def migrate_legacy_json_accounts(session: AsyncSession):
     """
     Migrates accounts from users_db.json into PostgreSQL/SQLite if DB is empty.
