@@ -8,3 +8,7 @@ __pycache__
 .env
 tests
 
+# Alembic migrations are copied into the image by Dockerfile.
+!alembic/
+!alembic/**
+

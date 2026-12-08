@@ -11724,6 +11724,13 @@ namespace MechChess.UI
                                 ?? quickMatchImg.sprite;
             quickMatchImg.type = Image.Type.Sliced;
             quickMatchImg.color = Color.white;
+            Text quickMatchText = _btnQuickRivalMatchObj.GetComponentInChildren<Text>();
+            if (quickMatchText != null)
+            {
+                quickMatchText.color = Color.white;
+                quickMatchText.fontSize = 17;
+                MakeTextCrisp(quickMatchText, new Color(0.08f, 0.04f, 0.015f, 0.95f));
+            }
             if (_btnQuickRivalMatchObj != null) _btnQuickRivalMatchObj.SetActive(false);
 
             // Bottom Row: Challenge Friend shortcut + Cancel Queue
@@ -11741,6 +11748,13 @@ namespace MechChess.UI
                                    ?? friendButtonImg.sprite;
             friendButtonImg.type = Image.Type.Sliced;
             friendButtonImg.color = Color.white;
+            Text friendButtonText = friendButtonObj.GetComponentInChildren<Text>();
+            if (friendButtonText != null)
+            {
+                friendButtonText.color = Color.white;
+                friendButtonText.fontSize = 17;
+                MakeTextCrisp(friendButtonText, new Color(0.08f, 0.04f, 0.015f, 0.95f));
+            }
 
             GameObject cancelButtonObj = CreateMenuActionButton(cardObj.transform, "BtnCancelMatchmaking", AegisLocalization.T("HỦY TÌM TRẬN", "CANCEL QUEUE"), new Vector2(142f, -158f), new Vector2(256f, 46f), new Color(0.42f, 0.14f, 0.10f, 1f), new Color(1f, 0.90f, 0.78f), 16, () =>
             {
@@ -11755,6 +11769,13 @@ namespace MechChess.UI
                                    ?? cancelButtonImg.sprite;
             cancelButtonImg.type = Image.Type.Sliced;
             cancelButtonImg.color = Color.white;
+            Text cancelButtonText = cancelButtonObj.GetComponentInChildren<Text>();
+            if (cancelButtonText != null)
+            {
+                cancelButtonText.color = Color.white;
+                cancelButtonText.fontSize = 17;
+                MakeTextCrisp(cancelButtonText, new Color(0.08f, 0.015f, 0.015f, 0.95f));
+            }
 
             _matchmakingModal.SetActive(false);
         }
