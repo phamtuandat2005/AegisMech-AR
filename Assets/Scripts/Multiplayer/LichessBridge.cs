@@ -847,11 +847,10 @@ namespace MechChess.Multiplayer
             int safeInc = Mathf.Max(0, incrementSec);
             ActiveTimeControlLabel = $"{safeMinutes} + {safeInc}";
 
-            int desiredElo = targetEloOverride > 0
-                ? targetEloOverride
-                : (UserAccountManager.Instance != null && UserAccountManager.Instance.CurrentElo > 0
-                    ? UserAccountManager.Instance.CurrentElo
-                    : LinkedElo);
+            // The Lichess Board API matches against Lichess ratings, not the
+            // separate Aegis progression Elo (which starts at 400). Keep the
+            // request and player-facing status aligned with the linked account.
+            int desiredElo = LinkedElo > 0 ? LinkedElo : targetEloOverride;
 
             AbortPendingSeekHttp();
             AbortGameStreamHttp();
@@ -1062,14 +1061,15 @@ namespace MechChess.Multiplayer
             }
 
             int safeTargetElo = Mathf.Clamp(targetElo > 0 ? targetElo : 1200, 400, 3000);
-            int lowRange = Mathf.Max(400, safeTargetElo - 200);
-            int highRange = Mathf.Min(3000, Mathf.Max(lowRange + (safeTargetElo < 550 ? 250 : 200), safeTargetElo + 200));
+            const int ratingSpread = 400;
+            int lowRange = Mathf.Max(400, safeTargetElo - ratingSpread);
+            int highRange = Mathf.Min(3000, Mathf.Max(lowRange + ratingSpread, safeTargetElo + ratingSpread));
 
             string url = $"{GetBackendBaseUrl()}/api/lichess/seek";
             string ratedStr = rated ? "true" : "false";
-            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"use_rating_range\":true,\"rating_spread\":200,\"target_elo\":{safeTargetElo}}}";
+            string jsonBody = $"{{\"time\":{timeMinutes},\"increment\":{incrementSec},\"rated\":{ratedStr},\"use_rating_range\":true,\"rating_spread\":{ratingSpread},\"target_elo\":{safeTargetElo}}}";
 
-            Debug.Log($"[Lichess] Seeking human match via backend proxy ({timeMinutes}+{incrementSec}, rated={rated}, aegisTargetElo={safeTargetElo}, range={lowRange}-{highRange}, lichessElo={LinkedElo})...");
+            Debug.Log($"[Lichess] Seeking human match via backend proxy ({timeMinutes}+{incrementSec}, rated={rated}, lichessTargetElo={safeTargetElo}, range={lowRange}-{highRange})...");
             onComplete?.Invoke(true, AegisLocalization.T(
                 $"Đang tìm kỳ thủ Lichess.org mức Elo {lowRange}-{highRange} ({timeMinutes}+{incrementSec})...",
                 $"Seeking Lichess.org opponent Elo {lowRange}-{highRange} ({timeMinutes}+{incrementSec})..."

@@ -46,6 +46,14 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
+async def check_database_connection() -> None:
+    """Run a lightweight query against the currently configured database engine."""
+    from sqlalchemy import text
+
+    async with engine.connect() as connection:
+        await connection.execute(text("SELECT 1"))
+
+
 async def migrate_legacy_json_accounts(session: AsyncSession):
     """
     Migrates accounts from users_db.json into PostgreSQL/SQLite if DB is empty.
@@ -116,29 +124,26 @@ async def init_db():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             from sqlalchemy import text
-            try:
-                if not IS_SQLITE:
-                    await conn.execute(text("ALTER TABLE players ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);"))
-                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS pgn TEXT;"))
-                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS moves_json TEXT;"))
-                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS analysis_json TEXT;"))
-                else:
-                    # SQLite: check if columns exist in players and match_history
-                    col_check = await conn.execute(text("PRAGMA table_info(players)"))
-                    cols = [row[1] for row in col_check.fetchall()]
-                    if "password_hash" not in cols:
-                        await conn.execute(text("ALTER TABLE players ADD COLUMN password_hash VARCHAR(255);"))
+            if not IS_SQLITE:
+                await conn.execute(text("ALTER TABLE players ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);"))
+                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS pgn TEXT;"))
+                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS moves_json TEXT;"))
+                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS analysis_json TEXT;"))
+            else:
+                # SQLite: check if columns exist in players and match_history
+                col_check = await conn.execute(text("PRAGMA table_info(players)"))
+                cols = [row[1] for row in col_check.fetchall()]
+                if "password_hash" not in cols:
+                    await conn.execute(text("ALTER TABLE players ADD COLUMN password_hash VARCHAR(255);"))
 
-                    mh_check = await conn.execute(text("PRAGMA table_info(match_history)"))
-                    mh_cols = [row[1] for row in mh_check.fetchall()]
-                    if "pgn" not in mh_cols:
-                        await conn.execute(text("ALTER TABLE match_history ADD COLUMN pgn TEXT;"))
-                    if "moves_json" not in mh_cols:
-                        await conn.execute(text("ALTER TABLE match_history ADD COLUMN moves_json TEXT;"))
-                    if "analysis_json" not in mh_cols:
-                        await conn.execute(text("ALTER TABLE match_history ADD COLUMN analysis_json TEXT;"))
-            except Exception as alt_err:
-                logger.warning(f"[Database] Schema auto-upgrade notification: {alt_err}")
+                mh_check = await conn.execute(text("PRAGMA table_info(match_history)"))
+                mh_cols = [row[1] for row in mh_check.fetchall()]
+                if "pgn" not in mh_cols:
+                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN pgn TEXT;"))
+                if "moves_json" not in mh_cols:
+                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN moves_json TEXT;"))
+                if "analysis_json" not in mh_cols:
+                    await conn.execute(text("ALTER TABLE match_history ADD COLUMN analysis_json TEXT;"))
         logger.info(f"[Database] Tables verified and created on {target_info}.")
 
         # Run legacy migration
@@ -146,8 +151,15 @@ async def init_db():
             await migrate_legacy_json_accounts(session)
 
     except Exception as e:
-        logger.error(f"[Database] Failed to connect/initialize remote database ({e}).")
-        logger.warning("[Database] Activating automatic resilient local SQLite fallback engine...")
+        logger.exception("[Database] Failed to connect/initialize configured database.")
+        if not IS_SQLITE:
+            # Do not silently split production data between Supabase and a local file.
+            # An explicit DATABASE_URL is an operator choice; startup must fail if it is unavailable.
+            raise RuntimeError(
+                "Configured PostgreSQL database is unavailable; refusing to fall back to local SQLite."
+            ) from e
+
+        logger.warning("[Database] Local SQLite database initialization failed; retrying local SQLite fallback...")
         try:
             local_db = BASE_DIR / "app" / "mech_chess.db"
             fallback_url = f"sqlite+aiosqlite:///{local_db.as_posix()}"

@@ -31,7 +31,7 @@ from app.config import (
     LICHESS_USER_AGENT,
 )
 from app.database import get_db
-from app.models import LichessAccount, LichessOAuthState, Player, PlayerStats
+from app.models import LichessAccount, LichessOAuthState, Player
 from app.schemas import (
     LichessAccountResponse,
     LichessChallengeRequest,
@@ -837,21 +837,11 @@ async def lichess_seek_match(
     else:
         lichess_rating = acc.blitz_rating
 
-    # Prefer the player's authoritative Aegis Elo from DB so an 800-Elo Aegis player
-    # seeks ~600-1000 Lichess opponents instead of matching Lichess's 1500 default / 2000+.
-    aegis_elo = None
-    if getattr(player, "stats", None) is not None and getattr(player.stats, "elo", None) is not None:
-        aegis_elo = int(player.stats.elo)
-    else:
-        stats_res = await db.execute(select(PlayerStats.elo).where(PlayerStats.player_id == player.id))
-        db_elo = stats_res.scalar_one_or_none()
-        if db_elo is not None:
-            aegis_elo = int(db_elo)
-
-    if aegis_elo is None:
-        aegis_elo = int(req.target_elo) if req.target_elo is not None else int(lichess_rating)
-
-    base_rating = max(400, min(3000, aegis_elo))
+    # Lichess uses its own rating pools. Aegis Elo starts at 400 and is unrelated
+    # to the player's Lichess strength, so using it here stranded new players in
+    # an almost-empty 400-650 seek range. Always seek around the linked account's
+    # rating for the selected time control.
+    base_rating = max(400, min(3000, int(lichess_rating)))
 
     form_data = {
         "time": str(safe_minutes),
@@ -859,7 +849,10 @@ async def lichess_seek_match(
         "rated": "true" if req.rated else "false",
     }
     if req.use_rating_range and base_rating > 0:
-        spread = min(400, max(50, int(req.rating_spread)))
+        # Start wide enough to match the active Lichess pool. The client may
+        # request a narrower range, but never reduce this initial global seek
+        # below +/-400.
+        spread = min(500, max(400, int(req.rating_spread)))
         low = max(400, base_rating - spread)
         min_upper = low + 250 if base_rating < 550 else low + 200
         high = min(3000, max(min_upper, base_rating + spread))

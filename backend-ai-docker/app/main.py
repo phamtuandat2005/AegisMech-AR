@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 # pyrefly: ignore[missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db, init_db
+from app.database import check_database_connection, get_db, init_db
 from app import crud
 from app.config import (
     ALLOWED_ORIGINS,
@@ -49,10 +49,8 @@ from app.security import (
     create_access_token,
     decode_access_token,
     get_current_player,
-    get_optional_current_player,
     match_ticket_manager,
-    rate_limiter,
-    mask_email
+    rate_limiter
 )
 from app.models import Player
 from app.schemas import (
@@ -109,10 +107,10 @@ logger = logging.getLogger("MechChessAI")
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        await init_db()
-    except Exception as e:
-        logger.error(f"[Startup] Database initialization error or fallback: {e}")
+    # Database-backed API routes cannot function without the configured database.
+    # Let startup fail so Render marks the deploy unhealthy instead of serving an
+    # apparently healthy instance that will fail on its first database request.
+    await init_db()
     presence_manager.start_background_task()
     matchmaking_task = asyncio.create_task(matchmaking_background_loop())
     yield
@@ -502,9 +500,16 @@ def read_root():
     }
 
 @app.get("/health")
-def healthcheck():
+async def healthcheck():
+    try:
+        await check_database_connection()
+    except Exception as e:
+        logger.warning(f"[Health] Database connection check failed: {type(e).__name__}")
+        raise HTTPException(status_code=503, detail="Database unavailable") from e
+
     return {
         "status": "healthy",
+        "database": "connected",
         "uptime_sec": time.time(),
         "google_oauth": {
             "configured": bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET),
@@ -1458,68 +1463,17 @@ async def auth_google_direct(req: GoogleAuthRequest, db: AsyncSession = Depends(
 async def get_player_profile(
     username: Optional[str] = None,
     gmail: Optional[str] = None,
-    current_user: Optional[Player] = Depends(get_optional_current_player),
+    current_user: Player = Depends(get_current_player),
     db: AsyncSession = Depends(get_db)
 ):
-    player = None
-    if username:
-        player = await crud.get_player_by_username(db, username)
-    elif gmail:
-        player = await crud.get_player_by_gmail(db, gmail)
+    if username and username.strip().lower() != current_user.username.lower():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the account owner may view this profile.")
+    if gmail and gmail.strip().lower() != current_user.gmail.lower():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The requested email does not belong to the signed-in account.")
 
-    if not player:
-        clean_name = (username or "").strip()
-        if clean_name:
-            target_gmail = gmail.strip().lower() if gmail else f"{clean_name.lower()}@gmail.com"
-            ok, msg, created_p = await crud.register_or_login_player(db, target_gmail, clean_name)
-            if ok and created_p:
-                player = created_p
-        elif gmail:
-            clean_g = gmail.strip().lower()
-            derived_name = clean_g.split("@")[0]
-            ok, msg, created_p = await crud.register_or_login_player(db, clean_g, derived_name)
-            if ok and created_p:
-                player = created_p
-
-    if not player:
-        # Fallback to memory
-        lower_u = (username or "").strip().lower()
-        if lower_u and lower_u in account_manager.usernames:
-            g = account_manager.usernames[lower_u]
-            u = account_manager.users.get(g)
-            if u:
-                profile = PlayerProfileResponse(
-                    id=str(uuid.uuid4()),
-                    gmail=u.get("gmail", ""),
-                    username=u.get("username", username or "Player"),
-                    avatar_url="profile_avatar_round.png",
-                    level=1,
-                    exp=0,
-                    max_exp=100,
-                    gold=500,
-                    gems=50,
-                    energy=100,
-                    elo=u.get("elo", 400),
-                    matches_played=0,
-                    wins=0,
-                    losses=0,
-                    draws=0,
-                    win_rate=0.0,
-                    created_at=""
-                )
-                is_owner = current_user and current_user.username.lower() == profile.username.lower()
-                if not is_owner:
-                    profile.gmail = mask_email(profile.gmail)
-                return profile
-        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ người chơi!")
-
-    profile = crud.format_profile_response(player)
-    # Protect PII: mask email if caller is not the profile owner
-    is_owner = current_user and current_user.username.lower() == profile.username.lower()
-    if not is_owner:
-        profile.gmail = mask_email(profile.gmail)
-
-    return profile
+    # Profile reads must not create accounts. Registration belongs exclusively
+    # to the dedicated authentication endpoints.
+    return crud.format_profile_response(current_user)
 
 @app.get("/api/player/stats", response_model=PlayerStatsResponse)
 async def get_player_stats(
@@ -1556,9 +1510,13 @@ async def get_player_stats(
 async def get_player_history(
     username: str,
     limit: int = 10,
+    current_player: Player = Depends(get_current_player),
     db: AsyncSession = Depends(get_db)
 ):
-    matches = await crud.get_match_history_list(db, username, limit=limit)
+    if username.strip().lower() != current_player.username.lower():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the account owner may view this match history.")
+
+    matches = await crud.get_match_history_list(db, current_player.username, limit=limit)
     return MatchHistoryResponse(total=len(matches), matches=matches)
 
 @app.post("/api/match/start", response_model=MatchStartResponse)
