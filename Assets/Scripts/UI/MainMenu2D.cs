@@ -12017,10 +12017,10 @@ namespace MechChess.UI
 
                 CreateTextComp(rowObj.transform, $"●  {targetName} (Elo {targetElo})", 18, FontStyle.Bold, ColTextWhite, font, new Vector2(-100f, 0f), new Vector2(320f, 30f));
 
-                CreateMenuActionButton(rowObj.transform, "BtnInvite", AegisLocalization.T("THÊM BẠN", "ADD FRIEND"), new Vector2(210f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 16, () =>
+                CreateMenuActionButton(rowObj.transform, "BtnInvite", AegisLocalization.T("THÁCH ĐẤU", "CHALLENGE"), new Vector2(210f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 16, () =>
                 {
                     if (_friendTargetInput != null) _friendTargetInput.text = targetName;
-                    SendFriendRequest(targetName);
+                    SendFriendChallenge(targetName);
                 }, font, ColGoldBorder, 1.2f);
 
                 _onlinePlayerRowObjs.Add(rowObj);

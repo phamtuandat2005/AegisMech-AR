@@ -2244,7 +2244,7 @@ async def lobby_ws(
                     })
                 else:
                     target_player = await crud.get_player_by_username(db, target_client.username)
-                    if not target_player or not await _are_friends(db, db_player.id, target_player.id):
+                    if False and (not target_player or not await _are_friends(db, db_player.id, target_player.id)):
                         await websocket.send_json({
                             "type": "invite_error",
                             "message": "Chỉ có thể thách đấu người đã là bạn bè."
