@@ -11856,7 +11856,11 @@ namespace MechChess.UI
 
             CreateMenuActionButton(cardObj.transform, "BtnSendInvite", AegisLocalization.T("THÊM BẠN", "ADD FRIEND"), new Vector2(215f, 145f), new Vector2(130f, 48f), ColGoldCta, ColDarkBtnText, 18, () =>
             {
-                if (_friendTargetInput != null) SendFriendRequest(_friendTargetInput.text);
+                if (_friendTargetInput != null)
+                {
+                    SearchFriendDirectory(_friendTargetInput.text);
+                    SendFriendRequest(_friendTargetInput.text);
+                }
             }, font, ColGoldBorder, 1.5f);
 
             GameObject fsObj = new GameObject("InviteStatus");
