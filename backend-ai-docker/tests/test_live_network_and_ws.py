@@ -211,7 +211,14 @@ def run_all_tests():
     server_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     cmd = [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(TEST_PORT)]
     
-    server_proc = subprocess.Popen(cmd, cwd=server_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Keep this integration server isolated from Supabase and do not pipe logs
+    # without a reader: a busy Uvicorn process can fill the pipe and stop
+    # accepting the second game WebSocket, creating a false matchmaking timeout.
+    live_db = os.path.join(server_dir, f".live-network-{os.getpid()}.db")
+    server_env = os.environ.copy()
+    server_env["APP_ENV"] = "test"
+    server_env["DATABASE_URL"] = f"sqlite+aiosqlite:///{live_db}"
+    server_proc = subprocess.Popen(cmd, cwd=server_dir, env=server_env)
     print(f"[INFO] Started live test server PID {server_proc.pid} on port {TEST_PORT}...")
 
     results = []
@@ -300,16 +307,11 @@ def run_all_tests():
             server_proc.wait(timeout=5)
         except Exception:
             server_proc.kill()
-        if server_proc.stdout is not None and server_proc.stderr is not None:
-            try:
-                server_stdout = server_proc.stdout.read().decode("utf-8", errors="replace")
-                server_stderr = server_proc.stderr.read().decode("utf-8", errors="replace")
-                if server_stdout.strip():
-                    print("[SERVER STDOUT]\n" + server_stdout[-8000:])
-                if server_stderr.strip():
-                    print("[SERVER STDERR]\n" + server_stderr[-12000:])
-            except Exception:
-                pass
+        try:
+            if os.path.exists(live_db):
+                os.remove(live_db)
+        except OSError:
+            pass
         print(f"\n[INFO] Stopped live test server PID {server_proc.pid}.")
 
     passed = 0

@@ -8,7 +8,13 @@ __pycache__
 .env
 tests
 
-# Alembic migrations are copied into the image by Dockerfile.
+# Alembic migrations are copied into the image by Dockerfile. Keep explicit
+# negations for the directory and its contents because Docker evaluates
+# patterns in order and some builders otherwise treat the directory as ignored.
+!alembic
 !alembic/
 !alembic/**
+!alembic/versions
+!alembic/versions/**
+!alembic.ini
 
