@@ -420,12 +420,24 @@ namespace MechChess.UI
 
         private void UpdateTimers(float whiteSec, float blackSec)
         {
-            string wStr = FormatTime(whiteSec);
-            string bStr = FormatTime(blackSec);
-            if (_whiteTimerText != null) _whiteTimerText.text = wStr;
-            if (_blackTimerText != null) _blackTimerText.text = bStr;
-            if (_arWhiteTimerText != null) _arWhiteTimerText.text = wStr;
-            if (_arBlackTimerText != null) _arBlackTimerText.text = bStr;
+            // The standard HUD places the local player on the left and the
+            // opponent on the right. Lichess sends canonical white/black
+            // clocks, so swap only the displayed values when the local player
+            // is black. Internal timers remain canonical for game logic.
+            bool showLocalPlayerFirst = MechChess.Multiplayer.LichessBridge.Instance != null
+                && MechChess.Multiplayer.LichessBridge.Instance.IsInLichessMatch;
+            bool localIsWhite = showLocalPlayerFirst
+                ? MechChess.Multiplayer.LichessBridge.Instance.IsPlayerWhite
+                : true;
+
+            float leftSeconds = showLocalPlayerFirst && !localIsWhite ? blackSec : whiteSec;
+            float rightSeconds = showLocalPlayerFirst && !localIsWhite ? whiteSec : blackSec;
+            string leftStr = FormatTime(leftSeconds);
+            string rightStr = FormatTime(rightSeconds);
+            if (_whiteTimerText != null) _whiteTimerText.text = leftStr;
+            if (_blackTimerText != null) _blackTimerText.text = rightStr;
+            if (_arWhiteTimerText != null) _arWhiteTimerText.text = leftStr;
+            if (_arBlackTimerText != null) _arBlackTimerText.text = rightStr;
         }
 
         private List<string> _moveHistory = new List<string>();
@@ -2111,10 +2123,13 @@ namespace MechChess.UI
                 }
             }
 
-            // 2. Main Clock for Active Player
+            // 2. Main Clock for Active Player. Lichess clocks represent real
+            // elapsed time, so keep the local interpolation independent of
+            // Unity time scale while the server remains authoritative.
+            float clockDelta = isLichessAuthoritative ? Time.unscaledDeltaTime : Time.deltaTime;
             if (_activeColor == PieceColor.White)
             {
-                _whiteTimer = Mathf.Max(0f, _whiteTimer - Time.deltaTime);
+                _whiteTimer = Mathf.Max(0f, _whiteTimer - clockDelta);
                 if (_whiteTimer <= 0f && !isLichessAuthoritative)
                 {
                     TriggerTimeoutGameOver(PieceColor.White);
@@ -2123,7 +2138,7 @@ namespace MechChess.UI
             }
             else
             {
-                _blackTimer = Mathf.Max(0f, _blackTimer - Time.deltaTime);
+                _blackTimer = Mathf.Max(0f, _blackTimer - clockDelta);
                 if (_blackTimer <= 0f && !isLichessAuthoritative)
                 {
                     TriggerTimeoutGameOver(PieceColor.Black);
