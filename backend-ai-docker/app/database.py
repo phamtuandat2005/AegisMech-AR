@@ -20,6 +20,11 @@ from app.models import Base, Player, PlayerStats
 
 logger = logging.getLogger("MechChessAI.Database")
 
+# The container entrypoint runs ``alembic upgrade head`` before Uvicorn. Keep
+# the expected revision here so a manually started production process fails
+# fast instead of serving requests against a partially migrated schema.
+ALEMBIC_HEAD = "4d8b2f6c1a77"
+
 # Create Async Engine
 engine = create_async_engine(DATABASE_URL, **get_engine_args())
 
@@ -47,11 +52,20 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def check_database_connection() -> None:
-    """Run a lightweight query against the currently configured database engine."""
+    """Verify connectivity and that production schema migrations are applied."""
     from sqlalchemy import text
 
     async with engine.connect() as connection:
         await connection.execute(text("SELECT 1"))
+        if not IS_SQLITE:
+            result = await connection.execute(text("SELECT version_num FROM alembic_version"))
+            current_revision = result.scalar_one_or_none()
+            if current_revision != ALEMBIC_HEAD:
+                raise RuntimeError(
+                    "Database schema is not at Alembic head "
+                    f"{ALEMBIC_HEAD} (current: {current_revision or 'none'}). "
+                    "Run 'alembic upgrade head' during deployment before starting the app."
+                )
 
 
 async def close_database() -> None:
