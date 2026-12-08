@@ -699,13 +699,71 @@ class ChessRoom:
         self.current_turn: str = "white"
         self.is_concluded: bool = False
         self.board = chess.Board()
+        # Server-authoritative chess clock. Clients only render/interpolate
+        # these values; they cannot decide timeout or remaining time.
+        self.time_control: str = "10 + 0"
+        self.white_clock_sec: float = 600.0
+        self.black_clock_sec: float = 600.0
+        self.increment_sec: float = 0.0
+        self.turn_started_at: Optional[float] = None
+
+    def configure_time_control(self, time_control: Optional[str]) -> None:
+        raw = (time_control or "10 + 0").strip().lower().replace(" ", "")
+        match = re.match(r"^(\d+(?:\.\d+)?)\+(\d+(?:\.\d+)?)$", raw)
+        if not match:
+            raw = "10+0"
+            match = re.match(r"^(\d+(?:\.\d+)?)\+(\d+(?:\.\d+)?)$", raw)
+        minutes = max(1.0, float(match.group(1)))
+        increment = max(0.0, float(match.group(2)))
+        self.time_control = f"{minutes:g} + {increment:g}"
+        self.white_clock_sec = minutes * 60.0
+        self.black_clock_sec = minutes * 60.0
+        self.increment_sec = increment
+        self.turn_started_at = None
+
+    def start_clock_if_ready(self) -> None:
+        if self.turn_started_at is None and len(self.players) == 2 and not self.is_concluded:
+            self.turn_started_at = time.monotonic()
+
+    def consume_active_clock(self, now: Optional[float] = None) -> bool:
+        """Apply elapsed time to the active side; return False on timeout."""
+        if self.turn_started_at is None or self.is_concluded:
+            return True
+        now = time.monotonic() if now is None else now
+        elapsed = max(0.0, now - self.turn_started_at)
+        if self.current_turn == "white":
+            self.white_clock_sec = max(0.0, self.white_clock_sec - elapsed)
+            timed_out = self.white_clock_sec <= 0.0
+        else:
+            self.black_clock_sec = max(0.0, self.black_clock_sec - elapsed)
+            timed_out = self.black_clock_sec <= 0.0
+        self.turn_started_at = now
+        return not timed_out
+
+    def clock_payload(self) -> Dict[str, Any]:
+        white = self.white_clock_sec
+        black = self.black_clock_sec
+        if self.turn_started_at is not None and not self.is_concluded:
+            elapsed = max(0.0, time.monotonic() - self.turn_started_at)
+            if self.current_turn == "white":
+                white = max(0.0, white - elapsed)
+            else:
+                black = max(0.0, black - elapsed)
+        return {
+            "clock_white": round(white, 3),
+            "clock_black": round(black, 3),
+            "active_turn": self.current_turn,
+            "time_control": self.time_control,
+        }
 
     def reset_state(self):
+        current_time_control = self.time_control
         self.moves_history.clear()
         self.structured_moves.clear()
         self.current_turn = "white"
         self.is_concluded = False
         self.board.reset()
+        self.configure_time_control(current_time_control)
 
     def is_full(self) -> bool:
         return len(self.players) >= 2
@@ -751,6 +809,7 @@ room_manager = RoomManager()
 # ---------------------------------------------------------------------------
 async def execute_match_pairing(p1: PresenceClient, p2: PresenceClient, room_id: str):
     room = room_manager.get_or_create_room(room_id)
+    room.configure_time_control(p1.time_control or p2.time_control or "10 + 0")
     if random.random() > 0.5:
         w, b = p1, p2
     else:
@@ -1537,11 +1596,30 @@ async def start_match_api(
     Issues a cryptographic HMAC match ticket to prevent match result spoofing,
     replay attacks, and instant-win bot farming.
     """
+    if req.room_id and not req.is_ai:
+        room = room_manager.rooms.get(req.room_id)
+        requested_role = (req.player_role or "white").strip().lower()
+        expected_opponent = None
+        if room is not None:
+            assigned_role = room.assigned_roles.get(current_player.username.casefold())
+            opponent_role = "black" if requested_role == "white" else "white"
+            opponent_conn = room.players.get(opponent_role)
+            expected_opponent = opponent_conn.name if opponent_conn else None
+            if (
+                assigned_role != requested_role
+                or not expected_opponent
+                or expected_opponent.casefold() != (req.opponent_name or "").casefold()
+            ):
+                raise HTTPException(status_code=400, detail="Room, đối thủ hoặc màu quân không khớp phiên đấu hiện tại.")
+        else:
+            raise HTTPException(status_code=400, detail="Phòng đấu online không tồn tại hoặc đã hết hạn.")
+
     match_id, ticket, issued_at = match_ticket_manager.create_ticket(
         username=current_player.username,
         opponent=req.opponent_name or "Cyber AI",
         is_ai=req.is_ai or False,
-        role=req.player_role or "white"
+        role=req.player_role or "white",
+        room_id=req.room_id or ""
     )
     issued_dt = datetime.fromtimestamp(issued_at, tz=timezone.utc)
     db.add(MatchTicket(
@@ -1594,6 +1672,7 @@ async def record_match_api(
         role=req.player_role or "white",
         duration_sec=req.duration_sec or 0.0,
         moves_count=req.moves_count or 0,
+        room_id=req.room_id or "",
     )
     if not valid_signed:
         raise HTTPException(status_code=400, detail=signed_error)
@@ -2023,6 +2102,7 @@ async def chess_multiplayer_ws(
 
     # 2. If both White and Black are present, launch the match for both!
     if len(room.players) == 2:
+        room.start_clock_if_ready()
         white_player = room.players.get("white")
         black_player = room.players.get("black")
         start_payload = {
@@ -2030,7 +2110,7 @@ async def chess_multiplayer_ws(
             "room_id": room_id,
             "white": white_player.name if white_player else "Cyber Alliance (White)",
             "black": black_player.name if black_player else "Dark Syndicate (Black)",
-            "active_turn": room.current_turn
+            **room.clock_payload()
         }
         for p in list(room.players.values()):
             try:
@@ -2079,6 +2159,28 @@ async def chess_multiplayer_ws(
                     })
                     continue
 
+                # Consume server time before validating/pushing the move. A
+                # client cannot pause or accelerate its own local clock to
+                # avoid a timeout.
+                move_now = time.monotonic()
+                if not room.consume_active_clock(move_now):
+                    room.is_concluded = True
+                    timed_out_role = role
+                    winner_role = "black" if role == "white" else "white"
+                    timeout_payload = {
+                        "type": "game_timeout",
+                        "timed_out_role": timed_out_role,
+                        "winner_role": winner_role,
+                        "message": f"{timed_out_role.upper()} hết thời gian.",
+                        **room.clock_payload(),
+                    }
+                    for p in list(room.players.values()):
+                        try:
+                            await p.websocket.send_json(timeout_payload)
+                        except Exception:
+                            pass
+                    continue
+
                 opponent_role = "black" if role == "white" else "white"
                 opponent = room.players.get(opponent_role)
                 from_square = str(data.get("from") or "").lower()
@@ -2105,7 +2207,13 @@ async def chess_multiplayer_ws(
                 }
                 room.structured_moves.append(move_entry)
                 room.moves_history.append(data.get("notation", ""))
+                # Increment is awarded to the side that just completed its move.
+                if role == "white":
+                    room.white_clock_sec += room.increment_sec
+                else:
+                    room.black_clock_sec += room.increment_sec
                 room.current_turn = "white" if room.board.turn == chess.WHITE else "black"
+                room.turn_started_at = move_now
                 if opponent:
                     await opponent.websocket.send_json({
                         "type": "opponent_move",
@@ -2113,8 +2221,19 @@ async def chess_multiplayer_ws(
                         "to": move_entry["to"],
                         "promotion": move_entry["promotion"],
                         "notation": move_entry["notation"],
-                        "active_turn": opponent_role
+                        **room.clock_payload()
                     })
+                # The moving client also receives the canonical clock so both
+                # screens converge after every accepted move.
+                sender = room.players.get(role)
+                if sender:
+                    try:
+                        await sender.websocket.send_json({
+                            "type": "clock_sync",
+                            **room.clock_payload(),
+                        })
+                    except Exception:
+                        pass
 
             elif msg_type == "resign":
                 room.is_concluded = True

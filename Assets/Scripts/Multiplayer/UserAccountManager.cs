@@ -207,6 +207,7 @@ namespace MechChess.Multiplayer
         public string AuthToken { get; private set; } = "";
         public string CurrentMatchTicket { get; private set; } = "";
         public string CurrentMatchId { get; private set; } = "";
+        public string CurrentMatchRoomId { get; private set; } = "";
 
         public int CurrentGold => CurrentProfile != null ? CurrentProfile.gold : PlayerPrefs.GetInt(PrefsKeyGold, 500);
         public int CurrentGems => CurrentProfile != null ? CurrentProfile.gems : PlayerPrefs.GetInt(PrefsKeyGems, 50);
@@ -353,7 +354,9 @@ namespace MechChess.Multiplayer
         {
             CurrentGmail = PlayerPrefs.GetString(PrefsKeyGmail, "");
             CurrentUsername = PlayerPrefs.GetString(PrefsKeyUsername, "");
-            CurrentElo = PlayerPrefs.GetInt(PrefsKeyElo, 400);
+            // New accounts use the backend's canonical provisional rating.
+            // Keep the legacy migration below for old local saves only.
+            CurrentElo = PlayerPrefs.GetInt(PrefsKeyElo, 1500);
             AuthToken = PlayerPrefs.GetString(PrefsKeyAuthToken, "");
 
             if (IsLoggedIn)
@@ -760,16 +763,9 @@ namespace MechChess.Multiplayer
 
             if (fullProfile != null)
             {
-                // Protect local earned progress if remote returns lower or uninitialized stats
-                if (CurrentProfile != null)
-                {
-                    fullProfile.level = Mathf.Max(CurrentProfile.level, fullProfile.level);
-                    fullProfile.exp = (fullProfile.level == CurrentProfile.level) ? Mathf.Max(CurrentProfile.exp, fullProfile.exp) : fullProfile.exp;
-                    fullProfile.max_exp = Mathf.Max(100, fullProfile.max_exp);
-                    fullProfile.elo = Mathf.Max(CurrentElo, fullProfile.elo);
-                    fullProfile.gold = Mathf.Max(CurrentProfile.gold, fullProfile.gold);
-                    fullProfile.gems = Mathf.Max(CurrentProfile.gems, fullProfile.gems);
-                }
+                // The authenticated backend is authoritative. Local PlayerPrefs
+                // must not be able to resurrect spent currency or inflate Elo.
+                fullProfile.max_exp = Mathf.Max(100, fullProfile.max_exp);
                 CurrentProfile = fullProfile;
                 CurrentElo = fullProfile.elo;
             }
@@ -1039,13 +1035,19 @@ namespace MechChess.Multiplayer
         /// </summary>
         public void StartMatchSession(string opponentName, bool isAi, string role, Action<bool, string> onComplete = null)
         {
-            StartCoroutine(StartMatchSessionRoutine(opponentName, isAi, role, onComplete));
+            StartMatchSession(opponentName, isAi, role, "", onComplete);
         }
 
-        private IEnumerator StartMatchSessionRoutine(string opponentName, bool isAi, string role, Action<bool, string> onComplete)
+        public void StartMatchSession(string opponentName, bool isAi, string role, string roomId, Action<bool, string> onComplete = null)
+        {
+            CurrentMatchRoomId = roomId ?? "";
+            StartCoroutine(StartMatchSessionRoutine(opponentName, isAi, role, CurrentMatchRoomId, onComplete));
+        }
+
+        private IEnumerator StartMatchSessionRoutine(string opponentName, bool isAi, string role, string roomId, Action<bool, string> onComplete)
         {
             string url = $"{backendApiBaseUrl.TrimEnd('/')}/api/match/start";
-            string jsonBody = $"{{\"opponent_name\":\"{opponentName}\",\"is_ai\":{(isAi ? "true" : "false")},\"player_role\":\"{role}\"}}";
+            string jsonBody = $"{{\"opponent_name\":\"{EscapeJson(opponentName)}\",\"is_ai\":{(isAi ? "true" : "false")},\"player_role\":\"{EscapeJson(role)}\",\"room_id\":{(string.IsNullOrEmpty(roomId) ? "null" : $"\"{EscapeJson(roomId)}\"")}}}";
 
             using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
             {
@@ -1070,6 +1072,7 @@ namespace MechChess.Multiplayer
                         {
                             CurrentMatchId = res.match_id;
                             CurrentMatchTicket = res.match_ticket;
+                            CurrentMatchRoomId = roomId ?? "";
                             onComplete?.Invoke(true, res.match_ticket);
                             yield break;
                         }
@@ -1208,7 +1211,14 @@ namespace MechChess.Multiplayer
                 });
                 return;
             }
-            StartCoroutine(StartTicketThenRecordRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, eloDelta, goldGain, expGain, uciMoves, sanMoves, pgn, localItem, onComplete));
+            if (!string.IsNullOrEmpty(CurrentMatchTicket) && !string.IsNullOrEmpty(CurrentMatchId))
+            {
+                StartCoroutine(RecordMatchRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, eloDelta, goldGain, expGain, uciMoves, sanMoves, pgn, localItem, onComplete));
+            }
+            else
+            {
+                StartCoroutine(StartTicketThenRecordRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, eloDelta, goldGain, expGain, uciMoves, sanMoves, pgn, localItem, onComplete));
+            }
         }
 
         public void RecordMatchResult(string result, string opponentName, bool isAi, string role, int moves, float durationSec, Action<bool, MatchRecordResponse> onComplete)
@@ -1255,6 +1265,11 @@ namespace MechChess.Multiplayer
             jsonSb.Append($"\"result\":\"{result}\",");
             jsonSb.Append($"\"moves_count\":{safeMoves},");
             jsonSb.Append($"\"duration_sec\":{safeDuration:F1}");
+
+            if (!string.IsNullOrEmpty(CurrentMatchRoomId))
+            {
+                jsonSb.Append($",\"room_id\":\"{EscapeJson(CurrentMatchRoomId)}\"");
+            }
 
             if (!string.IsNullOrEmpty(CurrentMatchTicket))
             {
@@ -1328,6 +1343,7 @@ namespace MechChess.Multiplayer
                             }
                             CurrentMatchTicket = "";
                             CurrentMatchId = "";
+                            CurrentMatchRoomId = "";
                             CurrentElo = res.new_elo;
                             if (CurrentProfile == null)
                             {
@@ -1739,6 +1755,7 @@ namespace MechChess.Multiplayer
             AuthToken = "";
             CurrentMatchTicket = "";
             CurrentMatchId = "";
+            CurrentMatchRoomId = "";
 
             PlayerPrefs.DeleteKey(PrefsKeyGmail);
             PlayerPrefs.DeleteKey(PrefsKeyUsername);

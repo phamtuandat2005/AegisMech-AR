@@ -205,7 +205,7 @@ class MatchTicketManager:
             hashlib.sha256
         ).hexdigest()
 
-    def create_ticket(self, username: str, opponent: str, is_ai: bool, role: str) -> Tuple[str, str, float]:
+    def create_ticket(self, username: str, opponent: str, is_ai: bool, role: str, room_id: str = "") -> Tuple[str, str, float]:
         """
         Issues a cryptographically signed match ticket.
         Returns (match_id, ticket_token, issued_at).
@@ -213,7 +213,7 @@ class MatchTicketManager:
         # pyrefly: ignore[unknown-name]
         match_id = f"MCH_{uuid.uuid4().hex[:12].upper()}"
         issued_at = time.time()
-        payload = f"{match_id}:{username}:{opponent}:{is_ai}:{role}:{int(issued_at)}"
+        payload = f"{match_id}:{username}:{opponent}:{is_ai}:{role}:{room_id or ''}:{int(issued_at)}"
         sig = self._sign_payload(payload)
         ticket_token = f"{payload}.{sig}"
 
@@ -256,10 +256,14 @@ class MatchTicketManager:
             return False, "Chữ ký số Match Ticket không hợp lệ hoặc bị can thiệp trái phép!"
 
         fields = payload.split(":")
-        if len(fields) < 6:
+        if len(fields) not in (6, 7):
             return False, "Nội dung Match Ticket không đầy đủ trường dữ liệu!"
-
-        t_match_id, t_user, t_opp, t_ai, t_role, t_issued = fields[0], fields[1], fields[2], fields[3], fields[4], float(fields[5])
+        if len(fields) == 6:
+            t_match_id, t_user, t_opp, t_ai, t_role, t_issued_raw = fields
+            t_room_id = ""
+        else:
+            t_match_id, t_user, t_opp, t_ai, t_role, t_room_id, t_issued_raw = fields
+        t_issued = float(t_issued_raw)
 
         if match_id and match_id != t_match_id:
             return False, "Match ID không khớp với Match Ticket đã cấp!"
@@ -308,6 +312,7 @@ class MatchTicketManager:
         role: str,
         duration_sec: float,
         moves_count: int,
+        room_id: str = "",
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         """Validate the signed payload and bind it to the submitted match fields.
 
@@ -324,15 +329,21 @@ class MatchTicketManager:
         if not hmac.compare_digest(signature, expected_sig):
             return False, "Chữ ký số Match Ticket không hợp lệ hoặc bị can thiệp!", None
         fields = payload.split(":")
-        if len(fields) != 6:
+        if len(fields) not in (6, 7):
             return False, "Nội dung Match Ticket không đầy đủ trường dữ liệu!", None
-        t_match_id, t_user, t_opp, t_ai, t_role, t_issued_raw = fields
+        if len(fields) == 6:
+            t_match_id, t_user, t_opp, t_ai, t_role, t_issued_raw = fields
+            t_room_id = ""
+        else:
+            t_match_id, t_user, t_opp, t_ai, t_role, t_room_id, t_issued_raw = fields
         try:
             t_issued = float(t_issued_raw)
         except ValueError:
             return False, "Thời gian Match Ticket không hợp lệ!", None
         if match_id != t_match_id:
             return False, "Match ID không khớp với Match Ticket đã cấp!", None
+        if t_room_id.casefold() != (room_id or "").casefold():
+            return False, "Room ID không khớp Match Ticket!", None
         if t_user.casefold() != username.casefold():
             return False, "Match Ticket không thuộc về người chơi này!", None
         if t_opp.casefold() != (opponent or "Cyber AI").casefold() or t_role.casefold() != (role or "white").casefold():

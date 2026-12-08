@@ -418,6 +418,19 @@ namespace MechChess.UI
             UpdateTimers(_whiteTimer, _blackTimer);
         }
 
+        /// <summary>
+        /// Applies the server-authoritative clock and turn without awarding a
+        /// second local increment. The server is the source of truth for PvP.
+        /// </summary>
+        public void SyncAuthoritativeGameState(float whiteSec, float blackSec, string activeTurn)
+        {
+            SyncExternalClocks(whiteSec, blackSec);
+            PieceColor color = string.Equals(activeTurn, "black", StringComparison.OrdinalIgnoreCase)
+                ? PieceColor.Black
+                : PieceColor.White;
+            SetActiveTurn(color, false, applyIncrement: false);
+        }
+
         private void UpdateTimers(float whiteSec, float blackSec)
         {
             // The standard HUD places the local player on the left and the
@@ -2339,12 +2352,12 @@ namespace MechChess.UI
             return $"{min:00}:{sec:00}";
         }
 
-        public void SetActiveTurn(PieceColor color, bool isCheck = false)
+        public void SetActiveTurn(PieceColor color, bool isCheck = false, bool applyIncrement = true)
         {
             _isInCheck = isCheck;
 
             // F02: Add increment time to the player who just completed their turn
-            if (!_isFirstMoveWaiting && !_isGameOver && !_isMatchAborted && _timeIncrement > 0f)
+            if (applyIncrement && !_isFirstMoveWaiting && !_isGameOver && !_isMatchAborted && _timeIncrement > 0f)
             {
                 if (color == PieceColor.Black && _activeColor == PieceColor.White)
                 {

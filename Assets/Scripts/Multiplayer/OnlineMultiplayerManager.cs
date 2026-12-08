@@ -56,6 +56,10 @@ namespace MechChess.Multiplayer
         public string promotion;
         public string notation;
         public string active_turn;
+        public float clock_white;
+        public float clock_black;
+        public string timed_out_role;
+        public string winner_role;
         public string message;
         public string by_role;
         public int player_count;
@@ -1011,6 +1015,18 @@ namespace MechChess.Multiplayer
                             HasBothPlayers = true;
                             OpponentName = (MyRole == PieceColor.White) ? packet.black : packet.white;
 
+                            // Issue the result ticket while the authenticated
+                            // Aegis room is live, binding it to this room,
+                            // opponent and assigned side.
+                            if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(packet.room_id))
+                            {
+                                UserAccountManager.Instance.StartMatchSession(
+                                    OpponentName,
+                                    isAi: false,
+                                    role: MyRole == PieceColor.White ? "white" : "black",
+                                    roomId: packet.room_id);
+                            }
+
                             if (MyRole == PieceColor.Black)
                                 AlignCameraForBlackPlayer();
                             else
@@ -1019,7 +1035,13 @@ namespace MechChess.Multiplayer
                             if (UIManager2D.Instance != null)
                             {
                                 UIManager2D.Instance.SetOnlineOpponent(OpponentName, OpponentElo);
+                                if (!string.IsNullOrEmpty(packet.time_control))
+                                    UIManager2D.Instance.ConfigureTimeControl(packet.time_control);
                                 UIManager2D.Instance.ResetGameTimers();
+                                UIManager2D.Instance.SyncAuthoritativeGameState(
+                                    packet.clock_white,
+                                    packet.clock_black,
+                                    packet.active_turn);
                                 UIManager2D.Instance.RecordMove("=================================");
                                 UIManager2D.Instance.RecordMove("[BẮT ĐẦU TRẬN ĐẤU ONLINE]");
                                 UIManager2D.Instance.RecordMove($"Trắng: {packet.white} vs Đen: {packet.black}");
@@ -1041,6 +1063,44 @@ namespace MechChess.Multiplayer
                                 }
                                 ChessBoard3DManager.Instance.ExecuteRemoteMove(packet.from, packet.to, promoType);
                             }
+                            if (UIManager2D.Instance != null)
+                            {
+                                UIManager2D.Instance.SyncAuthoritativeGameState(
+                                    packet.clock_white,
+                                    packet.clock_black,
+                                    packet.active_turn);
+                            }
+                            break;
+
+                        case "clock_sync":
+                            if (UIManager2D.Instance != null)
+                            {
+                                UIManager2D.Instance.SyncAuthoritativeGameState(
+                                    packet.clock_white,
+                                    packet.clock_black,
+                                    packet.active_turn);
+                            }
+                            break;
+
+                        case "game_timeout":
+                            HasBothPlayers = false;
+                            IsOnlineMatch = false;
+                            if (UIManager2D.Instance != null)
+                            {
+                                UIManager2D.Instance.SyncAuthoritativeGameState(
+                                    packet.clock_white,
+                                    packet.clock_black,
+                                    packet.active_turn);
+                                PieceColor winner = string.Equals(packet.winner_role, "black", StringComparison.OrdinalIgnoreCase)
+                                    ? PieceColor.Black
+                                    : PieceColor.White;
+                                UIManager2D.Instance.TriggerGameOver(
+                                    winner,
+                                    packet.message ?? "Hết thời gian!",
+                                    isDraw: false,
+                                    isAborted: false);
+                            }
+                            Disconnect();
                             break;
 
                         case "opponent_resigned":

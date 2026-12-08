@@ -114,22 +114,25 @@ async def migrate_legacy_json_accounts(session: AsyncSession):
 
 async def init_db():
     """
-    Initializes database tables and verifies connection health.
+    Initializes the configured database and verifies connection health.
+
+    PostgreSQL/Supabase schema changes are owned by Alembic and are applied
+    before the application starts.  Do not run ``create_all`` or ad-hoc
+    ``ALTER TABLE`` statements against a pooled production connection: the
+    runtime database role may intentionally have DML access without DDL
+    ownership, and startup must remain safe and repeatable.
     """
     global engine, AsyncSessionLocal
     target_info = "Supabase PostgreSQL" if IS_SUPABASE else ("Local SQLite" if IS_SQLITE else "PostgreSQL")
     logger.info(f"[Database] Connecting to {target_info}...")
 
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-            from sqlalchemy import text
-            if not IS_SQLITE:
-                await conn.execute(text("ALTER TABLE players ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);"))
-                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS pgn TEXT;"))
-                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS moves_json TEXT;"))
-                await conn.execute(text("ALTER TABLE match_history ADD COLUMN IF NOT EXISTS analysis_json TEXT;"))
-            else:
+        if IS_SQLITE:
+            # SQLite is deliberately self-initializing for local development
+            # and tests; production PostgreSQL is migration-owned instead.
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                from sqlalchemy import text
                 # SQLite: check if columns exist in players and match_history
                 col_check = await conn.execute(text("PRAGMA table_info(players)"))
                 cols = [row[1] for row in col_check.fetchall()]
@@ -144,7 +147,12 @@ async def init_db():
                     await conn.execute(text("ALTER TABLE match_history ADD COLUMN moves_json TEXT;"))
                 if "analysis_json" not in mh_cols:
                     await conn.execute(text("ALTER TABLE match_history ADD COLUMN analysis_json TEXT;"))
-        logger.info(f"[Database] Tables verified and created on {target_info}.")
+        else:
+            # A lightweight health check is all the application process needs.
+            # Alembic (run by the container entrypoint) owns PostgreSQL DDL.
+            await check_database_connection()
+
+        logger.info(f"[Database] Connection verified on {target_info}.")
 
         # Run legacy migration
         async with AsyncSessionLocal() as session:

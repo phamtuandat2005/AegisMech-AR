@@ -68,8 +68,24 @@ def http_post(path: str, payload: dict):
             body = {"raw": data}
         return e.code, body
 
-async def test_websocket_matchmaking_and_gameplay():
+async def exercise_websocket_matchmaking_and_gameplay():
     print("\n--- [TEST] Real Network WebSocket: Lobby Matchmaking & Gameplay ---")
+
+    # WebSocket endpoints require the same DB-backed JWT as the Unity client.
+    # Create two isolated test accounts and reuse their access tokens for both
+    # lobby and game-room handshakes.
+    alpha_status, alpha_login = http_post(
+        "/api/auth/login",
+        {"gmail": "alpha_ws_test@example.com", "username": "PlayerAlpha"},
+    )
+    beta_status, beta_login = http_post(
+        "/api/auth/login",
+        {"gmail": "beta_ws_test@example.com", "username": "PlayerBeta"},
+    )
+    assert alpha_status == 200 and alpha_login.get("access_token"), alpha_login
+    assert beta_status == 200 and beta_login.get("access_token"), beta_login
+    alpha_token = alpha_login["access_token"]
+    beta_token = beta_login["access_token"]
     
     async def recv_matching_type(ws, expected_type, timeout=5.0):
         deadline = time.time() + timeout
@@ -82,10 +98,12 @@ async def test_websocket_matchmaking_and_gameplay():
         raise TimeoutError(f"Did not receive message of type '{expected_type}' within {timeout}s")
 
     # 1. Connect two independent WebSocket clients to Lobby
-    ws1_url = f"{BASE_WS_URL}/ws/lobby/PlayerAlpha?gmail=alpha@test.com"
-    ws2_url = f"{BASE_WS_URL}/ws/lobby/PlayerBeta?gmail=beta@test.com"
+    ws1_url = f"{BASE_WS_URL}/ws/lobby/PlayerAlpha?token={alpha_token}"
+    ws2_url = f"{BASE_WS_URL}/ws/lobby/PlayerBeta?token={beta_token}"
     
-    async with websockets.connect(ws1_url) as ws1, websockets.connect(ws2_url) as ws2:
+    ws1 = await websockets.connect(ws1_url)
+    ws2 = await websockets.connect(ws2_url)
+    try:
         print("[PASS] Both WebSocket clients connected to /ws/lobby.")
         
         # 2. PlayerAlpha searches for match
@@ -110,59 +128,73 @@ async def test_websocket_matchmaking_and_gameplay():
         assert {role1, role2} == {"white", "black"}, f"Roles must be white and black, got {role1}, {role2}"
         print(f"[PASS] Real Matchmaking paired successfully: Room {room_id} (P1: {role1}, P2: {role2})")
 
-    # 5. Connect both clients to the Game Room WebSocket
-    ws_game1_url = f"{BASE_WS_URL}/ws/chess/{room_id}?name=PlayerAlpha"
-    ws_game2_url = f"{BASE_WS_URL}/ws/chess/{room_id}?name=PlayerBeta"
+        # 5. Connect both clients to the Game Room WebSocket
+        ws_game1_url = f"{BASE_WS_URL}/ws/chess/{room_id}?name=PlayerAlpha&role={role1}&token={alpha_token}"
+        ws_game2_url = f"{BASE_WS_URL}/ws/chess/{room_id}?name=PlayerBeta&role={role2}&token={beta_token}"
+        print(f"[INFO] Opening game sockets: {BASE_WS_URL}/ws/chess/{room_id} (roles {role1}/{role2})")
 
-    async with websockets.connect(ws_game1_url) as game_ws1, websockets.connect(ws_game2_url) as game_ws2:
-        # P1 joins
-        join1 = await recv_matching_type(game_ws1, "room_joined", timeout=3.0)
-        assert join1.get("type") == "room_joined"
+        game_ws1, game_ws2 = await asyncio.gather(
+            websockets.connect(ws_game1_url, open_timeout=5),
+            websockets.connect(ws_game2_url, open_timeout=5),
+        )
+        try:
+            # P1 joins
+            join1 = await recv_matching_type(game_ws1, "room_joined", timeout=3.0)
+            assert join1.get("type") == "room_joined"
 
-        # P2 joins
-        join2 = await recv_matching_type(game_ws2, "room_joined", timeout=3.0)
-        assert join2.get("type") == "room_joined"
+            # P2 joins
+            join2 = await recv_matching_type(game_ws2, "room_joined", timeout=3.0)
+            assert join2.get("type") == "room_joined"
 
-        # Both receive match_start
-        start1 = await recv_matching_type(game_ws1, "match_start", timeout=3.0)
-        start2 = await recv_matching_type(game_ws2, "match_start", timeout=3.0)
-        assert start1.get("type") == "match_start"
-        assert start2.get("type") == "match_start"
-        print(f"[PASS] Real Game Room {room_id} launched match_start for both clients.")
+            # Both receive match_start
+            start1 = await recv_matching_type(game_ws1, "match_start", timeout=3.0)
+            start2 = await recv_matching_type(game_ws2, "match_start", timeout=3.0)
+            assert start1.get("type") == "match_start"
+            assert start2.get("type") == "match_start"
+            assert start1.get("clock_white") > 0
+            assert start1.get("clock_black") > 0
+            print(f"[PASS] Real Game Room {room_id} launched match_start for both clients.")
 
-        # Identify who is white
-        white_ws = game_ws1 if join1.get("role") == "white" else game_ws2
-        black_ws = game_ws2 if white_ws == game_ws1 else game_ws1
+            # Identify who is white
+            white_ws = game_ws1 if join1.get("role") == "white" else game_ws2
+            black_ws = game_ws2 if white_ws == game_ws1 else game_ws1
 
-        # White sends move e2e4
-        await white_ws.send(json.dumps({
-            "type": "move",
-            "from": "e2",
-            "to": "e4",
-            "notation": "e4",
-            "active_turn": "black"
-        }))
+            # White sends move e2e4
+            await white_ws.send(json.dumps({
+                "type": "move",
+                "from": "e2",
+                "to": "e4",
+                "notation": "e4",
+                "active_turn": "black"
+            }))
 
-        # Black receives opponent_move
-        opp_move = await recv_matching_type(black_ws, "opponent_move", timeout=3.0)
-        assert opp_move.get("type") == "opponent_move"
-        assert opp_move.get("from") == "e2" and opp_move.get("to") == "e4"
-        print("[PASS] Move e2->e4 relayed over real WebSocket from White to Black.")
+            # Black receives opponent_move
+            opp_move = await recv_matching_type(black_ws, "opponent_move", timeout=3.0)
+            assert opp_move.get("type") == "opponent_move"
+            assert opp_move.get("from") == "e2" and opp_move.get("to") == "e4"
+            assert opp_move.get("clock_white") >= 0
+            print("[PASS] Move e2->e4 relayed over real WebSocket from White to Black.")
 
-        # Black sends move e7e5
-        await black_ws.send(json.dumps({
-            "type": "move",
-            "from": "e7",
-            "to": "e5",
-            "notation": "e5",
-            "active_turn": "white"
-        }))
+            # Black sends move e7e5
+            await black_ws.send(json.dumps({
+                "type": "move",
+                "from": "e7",
+                "to": "e5",
+                "notation": "e5",
+                "active_turn": "white"
+            }))
 
-        # White receives opponent_move
-        opp_move2 = await recv_matching_type(white_ws, "opponent_move", timeout=3.0)
-        assert opp_move2.get("type") == "opponent_move"
-        assert opp_move2.get("from") == "e7" and opp_move2.get("to") == "e5"
-        print("[PASS] Move e7->e5 relayed over real WebSocket from Black to White.")
+            # White receives opponent_move
+            opp_move2 = await recv_matching_type(white_ws, "opponent_move", timeout=3.0)
+            assert opp_move2.get("type") == "opponent_move"
+            assert opp_move2.get("from") == "e7" and opp_move2.get("to") == "e5"
+            print("[PASS] Move e7->e5 relayed over real WebSocket from Black to White.")
+        finally:
+            await game_ws1.close()
+            await game_ws2.close()
+    finally:
+        await ws1.close()
+        await ws2.close()
 
     print("[PASS] WebSocket session closed cleanly and room released.")
     return True
@@ -258,7 +290,7 @@ def run_all_tests():
         results.append(("POST /api/recognize-card [Invalid Base64 Error 400]", ok, f"status={status}, error_caught={ok}"))
 
         # --- 11. Real WebSocket Matchmaking & In-Game Communication ---
-        ws_ok = asyncio.run(test_websocket_matchmaking_and_gameplay())
+        ws_ok = asyncio.run(exercise_websocket_matchmaking_and_gameplay())
         results.append(("WebSocket Lobby Matchmaking & 2-Player Game Moves", ws_ok, "Matched 2 real WS clients, exchanged e2e4 & e7e5, disconnected cleanly"))
 
     finally:
@@ -268,6 +300,16 @@ def run_all_tests():
             server_proc.wait(timeout=5)
         except Exception:
             server_proc.kill()
+        if server_proc.stdout is not None and server_proc.stderr is not None:
+            try:
+                server_stdout = server_proc.stdout.read().decode("utf-8", errors="replace")
+                server_stderr = server_proc.stderr.read().decode("utf-8", errors="replace")
+                if server_stdout.strip():
+                    print("[SERVER STDOUT]\n" + server_stdout[-8000:])
+                if server_stderr.strip():
+                    print("[SERVER STDERR]\n" + server_stderr[-12000:])
+            except Exception:
+                pass
         print(f"\n[INFO] Stopped live test server PID {server_proc.pid}.")
 
     passed = 0

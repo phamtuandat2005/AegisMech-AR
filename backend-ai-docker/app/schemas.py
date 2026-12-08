@@ -56,6 +56,7 @@ class MatchStartRequest(BaseModel):
     opponent_name: Optional[str] = "Cyber AI"
     is_ai: Optional[bool] = False
     player_role: Optional[str] = "white"
+    room_id: Optional[str] = None
 
 class MatchStartResponse(BaseModel):
     success: bool
@@ -95,6 +96,7 @@ class MatchRecordRequest(BaseModel):
     duration_sec: Optional[float] = 0.0
     match_ticket: Optional[str] = Field(None, description="Cryptographic ticket issued by /api/match/start")
     match_id: Optional[str] = Field(None, description="Match ID tied to the ticket")
+    room_id: Optional[str] = Field(None, description="Aegis online room tied to the ticket")
     moves: Optional[List[str]] = Field(None, description="List of UCI moves e.g. ['e2e4', 'e7e5']")
     san_moves: Optional[List[str]] = Field(None, description="List of SAN moves e.g. ['e4', 'e5']")
     pgn: Optional[str] = Field(None, description="Complete PGN notation of the match")
