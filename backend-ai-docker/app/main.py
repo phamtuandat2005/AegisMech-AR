@@ -2148,9 +2148,27 @@ async def chess_multiplayer_ws(
 
             if msg_type in ("ping", "heartbeat"):
                 await presence_manager.touch_heartbeat(player_name)
+                if not room.is_concluded and not room.consume_active_clock():
+                    room.is_concluded = True
+                    timed_out_role = room.current_turn
+                    winner_role = "black" if timed_out_role == "white" else "white"
+                    timeout_payload = {
+                        "type": "game_timeout",
+                        "timed_out_role": timed_out_role,
+                        "winner_role": winner_role,
+                        "message": f"{timed_out_role.upper()} hết thời gian.",
+                        **room.clock_payload(),
+                    }
+                    for p in list(room.players.values()):
+                        try:
+                            await p.websocket.send_json(timeout_payload)
+                        except Exception:
+                            pass
+                    continue
                 await websocket.send_json({
                     "type": "pong",
-                    "server_time": time.time()
+                    "server_time": time.time(),
+                    **room.clock_payload(),
                 })
 
             elif msg_type == "auth":
