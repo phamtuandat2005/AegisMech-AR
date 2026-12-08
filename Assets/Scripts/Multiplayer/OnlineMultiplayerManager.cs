@@ -333,7 +333,19 @@ namespace MechChess.Multiplayer
             _lobbyWebSocket = ws;
 
             string cleanHost = serverAddress.TrimEnd('/');
-            string uriString = $"{cleanHost}/ws/lobby/{Uri.EscapeDataString(effectiveName)}";
+            string authToken = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.AuthToken
+                : string.Empty;
+            if (string.IsNullOrEmpty(authToken))
+            {
+                _isConnectingLobby = false;
+                try { ws.Dispose(); cts.Dispose(); } catch { }
+                Debug.LogWarning("[OnlineMultiplayer] Cannot connect to lobby: missing authentication token.");
+                return;
+            }
+
+            // The backend validates JWT before accepting the WebSocket handshake.
+            string uriString = $"{cleanHost}/ws/lobby/{Uri.EscapeDataString(effectiveName)}?token={Uri.EscapeDataString(authToken)}";
 
             try
             {
@@ -349,13 +361,6 @@ namespace MechChess.Multiplayer
                 _isConnectingLobby = false;
                 _reconnectDelay = 2.0f;
                 Debug.Log($"[OnlineMultiplayer] Connected to Lobby WebSocket as '{effectiveName}' (Session #{mySession})");
-
-                // Authenticate post-handshake via JSON frame (avoids TLS/proxy query-string rejections)
-                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
-                {
-                    string escapedTok = UserAccountManager.Instance.AuthToken.Replace("\\", "\\\\").Replace("\"", "\\\"");
-                    _ = SendSocketJson(ws, $"{{\"type\":\"auth\",\"token\":\"{escapedTok}\"}}", cts.Token);
-                }
 
                 _ = ReceiveLobbyLoop(ws, cts.Token, mySession);
                 _ = SendHeartbeatLoop(ws, cts.Token, mySession, isLobby: true);
@@ -862,7 +867,18 @@ namespace MechChess.Multiplayer
 
             string cleanHost = serverAddress.TrimEnd('/');
             string roleStr = (preferredRole == PieceColor.White) ? "white" : "black";
-            string uriString = $"{cleanHost}/ws/chess/{Uri.EscapeDataString(currentRoomId)}?name={Uri.EscapeDataString(effectiveName)}&role={roleStr}";
+            string authToken = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.AuthToken
+                : string.Empty;
+            if (string.IsNullOrEmpty(authToken))
+            {
+                try { ws.Dispose(); cts.Dispose(); } catch { }
+                Debug.LogWarning("[OnlineMultiplayer] Cannot connect to match: missing authentication token.");
+                return;
+            }
+
+            // The backend validates JWT before accepting the WebSocket handshake.
+            string uriString = $"{cleanHost}/ws/chess/{Uri.EscapeDataString(currentRoomId)}?name={Uri.EscapeDataString(effectiveName)}&role={roleStr}&token={Uri.EscapeDataString(authToken)}";
 
             if (UIManager2D.Instance != null)
             {
