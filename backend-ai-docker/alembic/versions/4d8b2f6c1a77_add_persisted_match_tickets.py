@@ -6,7 +6,7 @@ Revises: 3c7f1a6b2d90
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -18,7 +18,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    if not sa.inspect(bind).has_table("match_tickets"):
+    if context.is_offline_mode() or not sa.inspect(bind).has_table("match_tickets"):
         op.create_table(
             "match_tickets",
             sa.Column("id", sa.Uuid(), nullable=False),

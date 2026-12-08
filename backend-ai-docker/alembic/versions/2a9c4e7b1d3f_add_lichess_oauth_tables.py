@@ -7,7 +7,7 @@ Create Date: 2026-12-07 20:20:00.000000
 """
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -20,7 +20,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    existing_tables = set(sa.inspect(bind).get_table_names())
+    existing_tables = set() if context.is_offline_mode() else set(sa.inspect(bind).get_table_names())
 
     if 'lichess_accounts' not in existing_tables:
         op.create_table(

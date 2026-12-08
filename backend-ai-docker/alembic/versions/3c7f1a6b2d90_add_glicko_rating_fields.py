@@ -6,7 +6,7 @@ Revises: 2a9c4e7b1d3f
 
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -18,7 +18,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    existing_columns = {column["name"] for column in sa.inspect(bind).get_columns("player_stats")}
+    existing_columns = set() if context.is_offline_mode() else {
+        column["name"] for column in sa.inspect(bind).get_columns("player_stats")
+    }
     if "rating_deviation" not in existing_columns:
         op.add_column("player_stats", sa.Column("rating_deviation", sa.Float(), nullable=False, server_default="350.0"))
     if "volatility" not in existing_columns:
