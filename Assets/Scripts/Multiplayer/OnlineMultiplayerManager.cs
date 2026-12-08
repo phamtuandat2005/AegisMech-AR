@@ -30,7 +30,7 @@ namespace MechChess.Multiplayer
     }
 
     [Serializable]
-    private class PlayerSearchResponse
+    internal class PlayerSearchResponse
     {
         public PlayerSearchResult[] matches;
     }
