@@ -385,7 +385,9 @@ async def record_match_result(
         score_str = "* - *"
     else:
         # Determine opponent Elo for dynamic Playchess calculation
-        opp_elo = getattr(data, "opponent_elo", None)
+        # Never trust a client-supplied rating for an unknown opponent. Use a
+        # server-known Aegis rating when available; otherwise use equal rating.
+        opp_elo = None
         opp_rating_deviation = DEFAULT_RATING_DEVIATION
         if opp_elo is None and data.opponent_name and not data.is_ai:
             opp_player = await get_player_by_username(session, data.opponent_name)
@@ -588,7 +590,7 @@ async def get_leaderboard_list(
     return board
 
 async def get_match_analysis_by_id(
-    session: AsyncSession, match_id: str
+    session: AsyncSession, match_id: str, player_id: Optional[uuid.UUID] = None
 ) -> Optional[Dict[str, Any]]:
     """
     Retrieves stored Game Review analysis for a match or generates it on-the-fly.
@@ -598,6 +600,8 @@ async def get_match_analysis_by_id(
         stmt = select(MatchHistory).where(MatchHistory.id == m_uuid)
     except Exception:
         stmt = select(MatchHistory).where(MatchHistory.match_code == match_id)
+    if player_id is not None:
+        stmt = stmt.where(MatchHistory.player_id == player_id)
 
     res = await session.execute(stmt)
     record = res.scalar_one_or_none()

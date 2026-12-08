@@ -106,6 +106,12 @@ JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", DEFAULT_DEV_SECRET)
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 7))) # 7 days
 
+if APP_ENV.lower() == "production":
+    if not os.getenv("JWT_SECRET_KEY") or JWT_SECRET_KEY == DEFAULT_DEV_SECRET:
+        raise RuntimeError("JWT_SECRET_KEY must be explicitly configured in production.")
+    if not LICHESS_TOKEN_ENCRYPTION_KEY:
+        raise RuntimeError("LICHESS_TOKEN_ENCRYPTION_KEY must be explicitly configured in production.")
+
 # CORS Allowed Origins
 RAW_ALLOWED_ORIGINS = os.getenv(
     "ALLOWED_ORIGINS",

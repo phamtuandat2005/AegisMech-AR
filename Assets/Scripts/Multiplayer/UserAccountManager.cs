@@ -203,7 +203,7 @@ namespace MechChess.Multiplayer
 
         public string CurrentGmail { get; private set; } = "";
         public string CurrentUsername { get; private set; } = "";
-        public int CurrentElo { get; private set; } = 400;
+        public int CurrentElo { get; private set; } = 1500;
         public string AuthToken { get; private set; } = "";
         public string CurrentMatchTicket { get; private set; } = "";
         public string CurrentMatchId { get; private set; } = "";
@@ -1135,6 +1135,11 @@ namespace MechChess.Multiplayer
                 expGain = (result == "win") ? 50 : ((result == "loss") ? 20 : 30);
             }
 
+            // Online human rating is authoritative on the backend (Glicko-2).
+            // Do not apply the legacy fixed preview locally before the response.
+            if (isOnlineMatch && !isAi)
+                eloDelta = 0;
+
             // Grant gold reward & exp
             AddGold(goldGain);
             AddExp(expGain);
@@ -1203,12 +1208,35 @@ namespace MechChess.Multiplayer
                 });
                 return;
             }
-            StartCoroutine(RecordMatchRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, eloDelta, goldGain, expGain, uciMoves, sanMoves, pgn, localItem, onComplete));
+            StartCoroutine(StartTicketThenRecordRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, eloDelta, goldGain, expGain, uciMoves, sanMoves, pgn, localItem, onComplete));
         }
 
         public void RecordMatchResult(string result, string opponentName, bool isAi, string role, int moves, float durationSec, Action<bool, MatchRecordResponse> onComplete)
         {
             RecordMatchResult(result, opponentName, isAi, role, moves, durationSec, -1, !isAi, null, null, null, onComplete);
+        }
+
+        private IEnumerator StartTicketThenRecordRoutine(string result, string opponentName, bool isAi, string role, int moves, float durationSec, int opponentElo, int localEloDelta, int localGoldGain, int localExpGain, string[] uciMoves, string[] sanMoves, string pgn, MatchHistoryItem localItem, Action<bool, MatchRecordResponse> onComplete)
+        {
+            bool completed = false;
+            bool started = false;
+            StartMatchSession(opponentName, isAi, role, (ok, _) =>
+            {
+                started = ok;
+                completed = true;
+            });
+
+            float timeoutAt = Time.realtimeSinceStartup + 12f;
+            while (!completed && Time.realtimeSinceStartup < timeoutAt)
+                yield return null;
+
+            if (!started)
+            {
+                onComplete?.Invoke(false, null);
+                yield break;
+            }
+
+            yield return StartCoroutine(RecordMatchRoutine(result, opponentName, isAi, role, moves, durationSec, opponentElo, localEloDelta, localGoldGain, localExpGain, uciMoves, sanMoves, pgn, localItem, onComplete));
         }
 
         private IEnumerator RecordMatchRoutine(string result, string opponentName, bool isAi, string role, int moves, float durationSec, int opponentElo, int localEloDelta, int localGoldGain, int localExpGain, string[] uciMoves, string[] sanMoves, string pgn, MatchHistoryItem localItem, Action<bool, MatchRecordResponse> onComplete)
@@ -1300,7 +1328,7 @@ namespace MechChess.Multiplayer
                             }
                             CurrentMatchTicket = "";
                             CurrentMatchId = "";
-                            CurrentElo = Mathf.Max(CurrentElo, res.new_elo);
+                            CurrentElo = res.new_elo;
                             if (CurrentProfile == null)
                             {
                                 CurrentProfile = new UserAccountData
@@ -1706,7 +1734,7 @@ namespace MechChess.Multiplayer
         {
             CurrentGmail = "";
             CurrentUsername = "";
-            CurrentElo = 1200;
+            CurrentElo = 1500;
             CurrentProfile = null;
             AuthToken = "";
             CurrentMatchTicket = "";

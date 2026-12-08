@@ -16,6 +16,7 @@ import uuid
 import random
 import asyncio
 import urllib.parse
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import httpx
 from typing import Optional, List, Dict, Any, Tuple
@@ -30,6 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 # pyrefly: ignore[missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from app.database import check_database_connection, get_db, init_db
 from app import crud
@@ -52,7 +54,7 @@ from app.security import (
     match_ticket_manager,
     rate_limiter
 )
-from app.models import Player
+from app.models import Player, MatchTicket
 from app.schemas import (
     LoginRequest as DBLoginRequest,
     LoginResponse,
@@ -72,6 +74,7 @@ from app.schemas import (
 from app.chess_analyzer import analyze_chess_game
 from app.presence import presence_manager, PlayerStatus, PresenceClient
 from PIL import Image
+import chess
 # Protect against DecompressionBomb Denial-of-Service attacks
 Image.MAX_IMAGE_PIXELS = 10_000_000
 # pyrefly: ignore[missing-import]
@@ -695,12 +698,14 @@ class ChessRoom:
         self.structured_moves: List[Dict[str, str]] = []
         self.current_turn: str = "white"
         self.is_concluded: bool = False
+        self.board = chess.Board()
 
     def reset_state(self):
         self.moves_history.clear()
         self.structured_moves.clear()
         self.current_turn = "white"
         self.is_concluded = False
+        self.board.reset()
 
     def is_full(self) -> bool:
         return len(self.players) >= 2
@@ -873,7 +878,7 @@ class AccountManager:
                     "gmail": clean_email,
                     "username": target_name,
                     "password_hash": pw_hash,
-                    "elo": 400,
+                    "elo": 1500,
                     "created_at": time.time()
                 }
                 self.users[clean_email] = user_info
@@ -923,7 +928,7 @@ class AccountManager:
         user_info = self.users.get(clean_gmail, {
             "gmail": clean_gmail,
             "username": target_name,
-            "elo": 400,
+            "elo": 1500,
             "created_at": time.time()
         })
         user_info["username"] = target_name
@@ -993,6 +998,9 @@ async def auth_login(req: DBLoginRequest, db: AsyncSession = Depends(get_db)):
     except HTTPException:
         raise
     except Exception as e:
+        if APP_ENV.lower() == "production":
+            logger.exception("[Auth] Database authentication failed in production")
+            raise HTTPException(status_code=503, detail="Dịch vụ tài khoản tạm thời không khả dụng.")
         logger.warning(f"[Auth] Database login fallback to memory: {e}")
         success, msg, user = account_manager.register_or_login(
             gmail=req.gmail,
@@ -1296,7 +1304,7 @@ async def google_callback(
                     user_record = {
                         "gmail": email.lower(),
                         "username": derived_name,
-                        "elo": 400,
+                        "elo": 1500,
                         "created_at": time.time()
                     }
                     account_manager.users[email.lower()] = user_record
@@ -1485,7 +1493,7 @@ async def get_player_stats(
         raise HTTPException(status_code=404, detail="Không tìm thấy thông tin người chơi!")
 
     stats = player.stats
-    elo = stats.elo if stats else 400
+    elo = stats.elo if stats else 1500
     matches_played = stats.matches_played if stats else 0
     wins = stats.wins if stats else 0
     losses = stats.losses if stats else 0
@@ -1522,7 +1530,8 @@ async def get_player_history(
 @app.post("/api/match/start", response_model=MatchStartResponse)
 async def start_match_api(
     req: MatchStartRequest,
-    current_player: Player = Depends(get_current_player)
+    current_player: Player = Depends(get_current_player),
+    db: AsyncSession = Depends(get_db)
 ):
     """
     Issues a cryptographic HMAC match ticket to prevent match result spoofing,
@@ -1534,6 +1543,18 @@ async def start_match_api(
         is_ai=req.is_ai or False,
         role=req.player_role or "white"
     )
+    issued_dt = datetime.fromtimestamp(issued_at, tz=timezone.utc)
+    db.add(MatchTicket(
+        match_id=match_id,
+        player_id=current_player.id,
+        username=current_player.username,
+        opponent_name=req.opponent_name or "Cyber AI",
+        is_ai=bool(req.is_ai),
+        player_role=req.player_role or "white",
+        issued_at=issued_dt,
+        expires_at=issued_dt + timedelta(hours=3),
+    ))
+    await db.commit()
     logger.info(f"[MatchTicket] Issued ticket for player '{current_player.username}' in match {match_id}")
     return MatchStartResponse(
         success=True,
@@ -1562,7 +1583,46 @@ async def record_match_api(
             detail=f"Quyền truy cập bị từ chối (BOLA/IDOR): Bạn không được phép ghi nhận kết quả cho tài khoản '{req.username}'!"
         )
 
-    # 2. Anti-Cheat & Replay Protection: Validate match ticket
+    # 2. Anti-Cheat & Replay Protection: every result requires a persisted,
+    # one-use ticket bound to the exact opponent, mode and side.
+    valid_signed, signed_error, _ = match_ticket_manager.validate_signed_ticket(
+        ticket_token=req.match_ticket,
+        match_id=req.match_id,
+        username=current_player.username,
+        opponent=req.opponent_name or "Cyber AI",
+        is_ai=bool(req.is_ai),
+        role=req.player_role or "white",
+        duration_sec=req.duration_sec or 0.0,
+        moves_count=req.moves_count or 0,
+    )
+    if not valid_signed:
+        raise HTTPException(status_code=400, detail=signed_error)
+
+    ticket_res = await db.execute(
+        select(MatchTicket).where(
+            MatchTicket.match_id == req.match_id,
+            MatchTicket.player_id == current_player.id,
+        ).with_for_update()
+    )
+    ticket_row = ticket_res.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not ticket_row or ticket_row.consumed_at is not None:
+        raise HTTPException(status_code=400, detail="Match Ticket không tồn tại hoặc đã được sử dụng!")
+    expires_at = ticket_row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now:
+        raise HTTPException(status_code=400, detail="Match Ticket đã hết hạn!")
+    if (
+        ticket_row.username.casefold() != current_player.username.casefold()
+        or ticket_row.opponent_name.casefold() != (req.opponent_name or "Cyber AI").casefold()
+        or ticket_row.is_ai != bool(req.is_ai)
+        or ticket_row.player_role != (req.player_role or "white")
+    ):
+        raise HTTPException(status_code=400, detail="Dữ liệu trận đấu không khớp Match Ticket!")
+    ticket_row.consumed_at = now
+
+    # Keep the in-process guard for duplicate requests handled by this worker.
     if req.match_ticket:
         valid_ticket, ticket_err = match_ticket_manager.verify_and_consume(
             ticket_token=req.match_ticket,
@@ -1628,12 +1688,13 @@ async def analyze_match_api(req: AnalyzeMatchRequest):
 @app.get("/api/match/{match_id}/analysis", response_model=GameAnalysisResponse)
 async def get_match_analysis_api(
     match_id: str,
+    current_player: Player = Depends(get_current_player),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Fetches stored or on-the-fly Game Review analysis for a recorded match.
     """
-    analysis = await crud.get_match_analysis_by_id(db, match_id)
+    analysis = await crud.get_match_analysis_by_id(db, match_id, player_id=current_player.id)
     if not analysis:
         raise HTTPException(
             status_code=404,
@@ -1683,7 +1744,7 @@ def search_players(query: str):
             is_online = lower_u in presence_manager.clients
             matches.append({
                 "username": user.get("username", lower_u),
-                "elo": user.get("elo", 400),
+                "elo": user.get("elo", 1500),
                 "is_online": is_online
             })
     return {"matches": matches[:10]}
@@ -1705,28 +1766,41 @@ def get_active_rooms():
     }
 
 @app.websocket("/ws/lobby/{username}")
-async def lobby_ws(websocket: WebSocket, username: str, gmail: Optional[str] = "", token: Optional[str] = None):
+async def lobby_ws(
+    websocket: WebSocket,
+    username: str,
+    gmail: Optional[str] = "",
+    token: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
     lower_name = username.lower()
 
-    # Cryptographic JWT Token verification on WebSocket handshake (tolerant fallback to guest)
-    if token:
-        try:
-            payload = decode_access_token(token)
-            token_user = (payload.get("sub") or payload.get("username") or "").lower()
-            if token_user and token_user != lower_name:
-                logger.warning(f"[Security WS] Token mismatch: requested '{lower_name}' vs token '{token_user}'. Proceeding with '{lower_name}'.")
-        except Exception as e:
-            logger.warning(f"[Security WS] Invalid or expired token on lobby connection for '{lower_name}': {e}. Falling back to guest access.")
-
     await websocket.accept()
+
+    # Lobby identity must come from a valid DB-backed JWT. Never allow a
+    # caller to choose another user's username or enter as an anonymous guest.
+    try:
+        if not token:
+            raise ValueError("missing token")
+        payload = decode_access_token(token)
+        token_user = (payload.get("sub") or payload.get("username") or "").strip()
+        if not token_user or token_user.casefold() != lower_name.casefold():
+            raise ValueError("token/user mismatch")
+        db_player = await crud.get_player_by_username(db, token_user)
+        if not db_player:
+            raise ValueError("player not found")
+    except Exception as exc:
+        logger.warning(f"[Security WS] Lobby authentication rejected for '{lower_name}': {exc}")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication required")
+        return
 
     user_info = None
     if lower_name in account_manager.usernames:
         user_gmail = account_manager.usernames[lower_name]
         user_info = account_manager.users.get(user_gmail)
 
-    elo = user_info.get("elo", 400) if user_info else 400
-    display_name = user_info.get("username", username) if user_info else username
+    elo = db_player.stats.elo if db_player.stats else 1500
+    display_name = db_player.username
     client_ip = websocket.client.host if websocket.client else "127.0.0.1"
 
     client = await presence_manager.register_client(
@@ -1884,19 +1958,32 @@ async def chess_multiplayer_ws(
     token: Optional[str] = None
 ):
     await websocket.accept()
-    room = room_manager.get_or_create_room(room_id)
+    if not token:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication required")
+        return
+    try:
+        payload = decode_access_token(token)
+        player_name = (payload.get("sub") or payload.get("username") or "").strip()
+        requested_name = (name or "").strip()
+        if not player_name or (requested_name and requested_name.casefold() not in ("player", player_name.casefold())):
+            raise ValueError("token/name mismatch")
+    except Exception as exc:
+        logger.warning(f"[Security WS] Game room authentication rejected: {exc}")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid authentication")
+        return
 
-    player_name = name if name and name.strip() else "Player"
-    if token:
-        try:
-            payload = decode_access_token(token)
-            token_sub = payload.get("sub") or payload.get("username")
-            if token_sub:
-                player_name = token_sub
-        except Exception as e:
-            logger.warning(f"[Security WS] Game room token warning: {e}")
+    room = room_manager.rooms.get(room_id)
+    if room is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unknown match room")
+        return
 
-    resolved_role = room.resolve_role(player_name, (role or "").strip().lower())
+    assigned_role = room.assigned_roles.get(player_name.casefold())
+    requested_role = (role or "").strip().lower()
+    if not assigned_role or (requested_role and requested_role != assigned_role):
+        await websocket.send_json({"type": "error", "message": "Bạn không thuộc phòng đấu này!"})
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Player is not assigned to room")
+        return
+    resolved_role = assigned_role
     if not resolved_role:
         await websocket.send_json({
             "type": "error",
@@ -1985,16 +2072,31 @@ async def chess_multiplayer_ws(
 
                 opponent_role = "black" if role == "white" else "white"
                 opponent = room.players.get(opponent_role)
+                from_square = str(data.get("from") or "").lower()
+                to_square = str(data.get("to") or "").lower()
+                promotion = str(data.get("promotion") or "").lower()
+                uci = f"{from_square}{to_square}{promotion if promotion in ('q', 'r', 'b', 'n') else ''}"
+                try:
+                    move = chess.Move.from_uci(uci)
+                    if not room.board.is_legal(move):
+                        raise ValueError("illegal chess move")
+                    room.board.push(move)
+                except (ValueError, chess.InvalidMoveError):
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "Nước đi không hợp lệ theo luật cờ vua!"
+                    })
+                    continue
                 move_entry = {
                     "by_role": role,
-                    "from": data.get("from"),
-                    "to": data.get("to"),
-                    "promotion": data.get("promotion", ""),
+                    "from": from_square,
+                    "to": to_square,
+                    "promotion": promotion,
                     "notation": data.get("notation", ""),
                 }
                 room.structured_moves.append(move_entry)
                 room.moves_history.append(data.get("notation", ""))
-                room.current_turn = opponent_role
+                room.current_turn = "white" if room.board.turn == chess.WHITE else "black"
                 if opponent:
                     await opponent.websocket.send_json({
                         "type": "opponent_move",

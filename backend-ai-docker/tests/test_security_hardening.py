@@ -117,8 +117,8 @@ def test_idor_bola_tampering_blocked(client: TestClient):
     # Alice attempts to submit a match for Bob (IDOR / BOLA attempt)
     malicious_payload = {
         "username": u2,  # Target victim account
-        "opponent_name": "Cyber AI",
-        "is_ai": True,
+        "opponent_name": "Online Player Rival",
+        "is_ai": False,
         "player_role": "white",
         "result": "win",
         "moves_count": 10,
@@ -145,8 +145,8 @@ def test_match_ticket_issuance_and_consumption(client: TestClient):
 
     # 1. Request match ticket
     start_res = client.post("/api/match/start", json={
-        "opponent_name": "Cyber AI",
-        "is_ai": True,
+        "opponent_name": "Online Player Rival",
+        "is_ai": False,
         "player_role": "white"
     }, headers=headers)
     assert start_res.status_code == 200
@@ -175,8 +175,8 @@ def test_match_ticket_issuance_and_consumption(client: TestClient):
     # 3. Replay attack attempt (resubmitting same ticket)
     replay_res = client.post("/api/match/record", json={
         "username": u,
-        "opponent_name": "Cyber AI",
-        "is_ai": True,
+        "opponent_name": "Online Player Rival",
+        "is_ai": False,
         "player_role": "white",
         "result": "win",
         "moves_count": 8,
@@ -185,7 +185,7 @@ def test_match_ticket_issuance_and_consumption(client: TestClient):
         "match_id": match_id
     }, headers=headers)
     assert replay_res.status_code == 400
-    assert "Replay" in replay_res.json()["detail"] or "trước đó" in replay_res.json()["detail"]
+    assert "Ticket" in replay_res.json()["detail"] or "Replay" in replay_res.json()["detail"]
 
 def test_tampered_match_ticket_signature_rejected(client: TestClient):
     """If ticket payload or signature is modified, reject with 400."""
@@ -197,6 +197,8 @@ def test_tampered_match_ticket_signature_rejected(client: TestClient):
     # Start match
     start_res = client.post("/api/match/start", json={}, headers=headers)
     ticket = start_res.json()["match_ticket"]
+    match_id = start_res.json()["match_id"]
+    match_id = start_res.json()["match_id"]
 
     # Tamper with the signature
     tampered_ticket = ticket[:-4] + "ffff"
@@ -222,13 +224,15 @@ def test_instant_win_farming_rejected(client: TestClient):
 
     start_res = client.post("/api/match/start", json={}, headers=headers)
     ticket = start_res.json()["match_ticket"]
+    match_id = start_res.json()["match_id"]
 
     record_res = client.post("/api/match/record", json={
         "username": u,
         "result": "win",
         "moves_count": 0,
         "duration_sec": 1.2, # Unrealistic instant win
-        "match_ticket": ticket
+        "match_ticket": ticket,
+        "match_id": match_id
     }, headers=headers)
     assert record_res.status_code == 400
     assert "chống gian lận" in record_res.json()["detail"] or "bất thường" in record_res.json()["detail"]
@@ -308,13 +312,20 @@ def test_websocket_out_of_turn_move_rejected(client: TestClient):
     the server must reject the move and not advance the game state.
     """
     room_id = f"SEC_ROOM_{uuid.uuid4().hex[:6].upper()}"
+    white_name = f"White{uuid.uuid4().hex[:6]}"
+    black_name = f"Black{uuid.uuid4().hex[:6]}"
+    white_token = register_test_player(client, white_name, f"{white_name.lower()}@gmail.com")
+    black_token = register_test_player(client, black_name, f"{black_name.lower()}@gmail.com")
+    room = room_manager.get_or_create_room(room_id)
+    room.assigned_roles[white_name.lower()] = "white"
+    room.assigned_roles[black_name.lower()] = "black"
 
     # Connect player White
-    with client.websocket_connect(f"/ws/chess/{room_id}?name=WhitePlayer") as ws_white:
+    with client.websocket_connect(f"/ws/chess/{room_id}?name={white_name}&token={white_token}") as ws_white:
         _ = ws_white.receive_json() # room_joined
 
         # Connect player Black
-        with client.websocket_connect(f"/ws/chess/{room_id}?name=BlackPlayer") as ws_black:
+        with client.websocket_connect(f"/ws/chess/{room_id}?name={black_name}&token={black_token}") as ws_black:
             _ = ws_black.receive_json() # room_joined
             _ = ws_white.receive_json() # match_start
             _ = ws_black.receive_json() # match_start

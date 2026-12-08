@@ -188,6 +188,29 @@ class MatchHistory(Base):
         return f"<MatchHistory(code='{self.match_code}', result='{self.result}', vs='{self.opponent_name}')>"
 
 
+class MatchTicket(Base):
+    """Persisted one-use authorization for recording a match result."""
+
+    __tablename__ = "match_tickets"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    match_id: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    player_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("players.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    username: Mapped[str] = mapped_column(String(50), nullable=False)
+    opponent_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    is_ai: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    player_role: Mapped[str] = mapped_column(String(10), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class LichessAccount(Base):
     __tablename__ = "lichess_accounts"
 

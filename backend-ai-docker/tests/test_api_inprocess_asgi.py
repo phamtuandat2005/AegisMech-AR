@@ -55,8 +55,8 @@ def test_live_endpoints():
 
         # 4b. Start Match Session (Obtain Match Ticket)
         r_start = client.post("/api/match/start", json={
-            "opponent_name": "Dark Syndicate AI",
-            "is_ai": True,
+            "opponent_name": "Dark Syndicate Player",
+            "is_ai": False,
             "player_role": "white"
         }, headers=auth_headers)
         assert r_start.status_code == 200

@@ -298,6 +298,58 @@ class MatchTicketManager:
 
         return True, "Match ticket verified and consumed."
 
+    def validate_signed_ticket(
+        self,
+        ticket_token: Optional[str],
+        match_id: Optional[str],
+        username: str,
+        opponent: str,
+        is_ai: bool,
+        role: str,
+        duration_sec: float,
+        moves_count: int,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Validate the signed payload and bind it to the submitted match fields.
+
+        Consumption is persisted by the API transaction in ``match_tickets``;
+        this method only verifies the cryptographic envelope and semantics.
+        """
+        if not ticket_token:
+            return False, "Thiếu Match Ticket hợp lệ. Hãy bắt đầu ván đấu qua /api/match/start!", None
+        parts = ticket_token.split(".")
+        if len(parts) != 2:
+            return False, "Định dạng Match Ticket không hợp lệ!", None
+        payload, signature = parts
+        expected_sig = self._sign_payload(payload)
+        if not hmac.compare_digest(signature, expected_sig):
+            return False, "Chữ ký số Match Ticket không hợp lệ hoặc bị can thiệp!", None
+        fields = payload.split(":")
+        if len(fields) != 6:
+            return False, "Nội dung Match Ticket không đầy đủ trường dữ liệu!", None
+        t_match_id, t_user, t_opp, t_ai, t_role, t_issued_raw = fields
+        try:
+            t_issued = float(t_issued_raw)
+        except ValueError:
+            return False, "Thời gian Match Ticket không hợp lệ!", None
+        if match_id != t_match_id:
+            return False, "Match ID không khớp với Match Ticket đã cấp!", None
+        if t_user.casefold() != username.casefold():
+            return False, "Match Ticket không thuộc về người chơi này!", None
+        if t_opp.casefold() != (opponent or "Cyber AI").casefold() or t_role.casefold() != (role or "white").casefold():
+            return False, "Nội dung đối thủ/quân cờ không khớp Match Ticket!", None
+        if t_ai.lower() != str(bool(is_ai)).lower():
+            return False, "Chế độ AI/người thật không khớp Match Ticket!", None
+        now = time.time()
+        if now - t_issued > 10800 or t_issued > now + 30:
+            return False, "Match Ticket đã hết hạn hoặc có thời gian không hợp lệ!", None
+        if duration_sec < 4.0 and moves_count < 1:
+            return False, "Ván cờ kết thúc bất thường (< 4 giây và 0 nước đi)!", None
+        return True, "Match ticket signature verified.", {
+            "match_id": t_match_id,
+            "username": t_user,
+            "issued_at": t_issued,
+        }
+
     def _cleanup_expired(self):
         """Purge tickets older than 4 hours from memory."""
         now = time.time()
