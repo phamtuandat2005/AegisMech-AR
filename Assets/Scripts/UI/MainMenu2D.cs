@@ -501,6 +501,9 @@ namespace MechChess.UI
         private string _incomingInviteId;
         private string _incomingFromUser;
         private string _incomingRoomId;
+        private GameObject _friendRequestModal;
+        private Text _friendRequestBodyTxt;
+        private string _incomingFriendRequestId;
 
         // Confirm Dialog references
         private Text _confirmTitleTxt;
@@ -809,9 +812,12 @@ namespace MechChess.UI
                         ShowToast(msg, ToastType.Warning);
                 };
                 OnlineMultiplayerManager.Instance.OnFriendInviteReceivedEvent += HandleIncomingChallenge;
+                OnlineMultiplayerManager.Instance.OnFriendRequestReceivedEvent += HandleFriendRequestReceived;
+                OnlineMultiplayerManager.Instance.OnFriendRequestUpdatedEvent += HandleFriendRequestUpdated;
                 OnlineMultiplayerManager.Instance.OnFriendInviteDeclinedEvent += HandleInviteDeclined;
                 OnlineMultiplayerManager.Instance.OnInviteErrorEvent += HandleInviteError;
                 OnlineMultiplayerManager.Instance.OnOnlinePlayersUpdatedEvent += UpdateOnlinePlayersUI;
+                OnlineMultiplayerManager.Instance.OnFriendsUpdatedEvent += UpdateFriendsUI;
             }
 
             if (LichessBridge.Instance != null)
@@ -1030,7 +1036,7 @@ namespace MechChess.UI
             if (_menuCanvasObj != null) _menuCanvasObj.SetActive(true);
             _selectedMenuNavIndex = 0;
             UpdateNavSelection(0);
-            UpdateRightFriendsDrawerUI(OnlineMultiplayerManager.Instance?.CachedOnlinePlayers);
+            UpdateRightFriendsDrawerUI(OnlineMultiplayerManager.Instance?.CachedFriends);
 
             // Double safeguard: keep in-game HUD and 3D board hidden while on main menu
             if (UIManager2D.Instance != null)
@@ -1172,6 +1178,7 @@ namespace MechChess.UI
             SafeBuild("Friend", () => BuildFriendModal(_menuCanvasObj.transform, font));
             SafeBuild("OnlineChoice", () => BuildOnlineChoiceModal(_menuCanvasObj.transform, font));
             SafeBuild("IncomingChallenge", () => BuildIncomingChallengeModal(_menuCanvasObj.transform, font));
+            SafeBuild("IncomingFriendRequest", () => BuildIncomingFriendRequestModal(_menuCanvasObj.transform, font));
             SafeBuild("LichessConnect", () => BuildLichessConnectModal(_menuCanvasObj.transform, font));
 
             Debug.Log($"[MainMenu2D Timing] Splash={tSplash}ms | MainMenu={tMain}ms | ModeSelect={tMode}ms | CoreTotal={uiSw.ElapsedMilliseconds}ms");
@@ -2797,8 +2804,8 @@ namespace MechChess.UI
             cRt.anchoredPosition = new Vector2(0f, -38f);
             cRt.sizeDelta = new Vector2(256f, 410f);
 
-            // Populate initially with online players or realistic companion friends
-            UpdateRightFriendsDrawerUI(OnlineMultiplayerManager.Instance?.CachedOnlinePlayers);
+            // Populate only from the authenticated player's accepted friends.
+            UpdateRightFriendsDrawerUI(OnlineMultiplayerManager.Instance?.CachedFriends);
         }
 
         private void ToggleFriendsDrawer()
@@ -2821,14 +2828,14 @@ namespace MechChess.UI
             }
         }
 
-        private void UpdateRightFriendsDrawerUI(List<OnlinePlayerInfo> players)
+        private void UpdateRightFriendsDrawerUI(List<FriendInfo> players)
         {
             if (_rightFriendsListContainer == null) return;
             foreach (var obj in _rightFriendRowObjs) if (obj != null) Destroy(obj);
             _rightFriendRowObjs.Clear();
 
             string myUsername = (UserAccountManager.Instance != null) ? UserAccountManager.Instance.CurrentUsername : "";
-            var realPlayers = (players ?? new List<OnlinePlayerInfo>()).FindAll(p => p != null && p.username != myUsername);
+            var realPlayers = (players ?? new List<FriendInfo>()).FindAll(p => p != null && !string.Equals(p.username, myUsername, StringComparison.OrdinalIgnoreCase));
             Font font = GetDefaultFont();
 
             // Structure to hold display friend info
@@ -2844,7 +2851,7 @@ namespace MechChess.UI
             }
 
             // If fewer than 4 friends online, supplement with realistic practice companions/friends matching Image 3
-            if (displayFriends.Count < 4)
+            if (false && displayFriends.Count < 4)
             {
                 string[] sampleNames = { "DatIT", "Aegis_Vanguard", "Grandmaster_V", "Knight_Solar" };
                 int[] sampleElos = { 1520, 1380, 1850, 1260 };
@@ -2881,6 +2888,11 @@ namespace MechChess.UI
                 string statusText = f.status;
                 string flagEmoji = f.flag;
                 Sprite friendAvatar = f.avatar;
+                FriendInfo friendRecord = realPlayers.Find(item => item != null && string.Equals(item.username, friendName, StringComparison.OrdinalIgnoreCase));
+                if (friendRecord != null)
+                    statusText = friendRecord.is_online
+                        ? (friendRecord.status == "in_game" ? "⚔ Đang đấu" : "● Trực tuyến")
+                        : "○ Ngoại tuyến";
 
                 GameObject cardObj = new GameObject($"FriendItem_{i}");
                 cardObj.transform.SetParent(_rightFriendsListContainer, false);
@@ -3005,6 +3017,7 @@ namespace MechChess.UI
                 dImg.type = Image.Type.Sliced;
 
                 Button dBtn = duelBtnObj.AddComponent<Button>();
+                dBtn.interactable = friendRecord != null && friendRecord.is_online && friendRecord.status == "online";
                 dBtn.onClick.AddListener(() =>
                 {
                     AegisAudioManager.PlayButtonClick();
@@ -11796,7 +11809,9 @@ namespace MechChess.UI
             if (OnlineMultiplayerManager.Instance != null)
             {
                 OnlineMultiplayerManager.Instance.ConnectToLobby();
+                OnlineMultiplayerManager.Instance.RefreshFriends();
                 UpdateOnlinePlayersUI(OnlineMultiplayerManager.Instance.CachedOnlinePlayers);
+                UpdateFriendsUI(OnlineMultiplayerManager.Instance.CachedFriends);
             }
             _friendModal.SetActive(true);
             AegisAudioManager.PlayModalOpen();
@@ -11839,7 +11854,7 @@ namespace MechChess.UI
 
             CreateMenuActionButton(cardObj.transform, "BtnSendInvite", AegisLocalization.T("MỜI ĐẤU", "INVITE"), new Vector2(215f, 145f), new Vector2(130f, 48f), ColGoldCta, ColDarkBtnText, 18, () =>
             {
-                if (_friendTargetInput != null) SendFriendChallenge(_friendTargetInput.text);
+                if (_friendTargetInput != null) SendFriendRequest(_friendTargetInput.text);
             }, font, ColGoldBorder, 1.5f);
 
             GameObject fsObj = new GameObject("InviteStatus");
@@ -11868,6 +11883,23 @@ namespace MechChess.UI
             CreateMenuActionButton(cardObj.transform, "BtnCloseFriendModal", AegisLocalization.T("ĐÓNG", "CLOSE"), new Vector2(0f, -240f), new Vector2(180f, 42f), ColAntiqueBrown, new Color(1f, 0.90f, 0.64f), 16, () => _friendModal.SetActive(false), font, ColGoldBorder, 1.2f);
 
             _friendModal.SetActive(false);
+        }
+
+        private void SendFriendRequest(string targetName)
+        {
+            string requestedName = targetName == null ? "" : targetName.Trim();
+            if (string.IsNullOrEmpty(requestedName))
+            {
+                if (_friendStatusTxt != null) _friendStatusTxt.text = "<color=#EF4444>Vui lòng nhập username cần kết bạn.</color>";
+                return;
+            }
+            if (UserAccountManager.Instance != null && requestedName.Equals(UserAccountManager.Instance.CurrentUsername, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_friendStatusTxt != null) _friendStatusTxt.text = "<color=#EF4444>Bạn không thể tự kết bạn với chính mình.</color>";
+                return;
+            }
+            OnlineMultiplayerManager.Instance?.SendFriendRequest(requestedName);
+            if (_friendStatusTxt != null) _friendStatusTxt.text = $"<color=#B99A61>Đã gửi lời mời kết bạn tới '{requestedName}'.</color>";
         }
 
         private void SendFriendChallenge(string targetName)
@@ -11905,9 +11937,40 @@ namespace MechChess.UI
             });
         }
 
+        private void UpdateFriendsUI(List<FriendInfo> friends)
+        {
+            if (friends != null && OnlineMultiplayerManager.Instance != null)
+            {
+                foreach (var friend in friends)
+                {
+                    var live = OnlineMultiplayerManager.Instance.CachedOnlinePlayers.Find(
+                        player => player != null && string.Equals(player.username, friend.username, StringComparison.OrdinalIgnoreCase));
+                    friend.is_online = live != null;
+                    friend.status = live != null ? live.status : "offline";
+                }
+            }
+            UpdateRightFriendsDrawerUI(friends);
+        }
+
+        private void HandleFriendRequestReceived(string fromUser, int fromElo, string requestId)
+        {
+            _incomingFriendRequestId = requestId;
+            if (_friendRequestBodyTxt != null)
+                _friendRequestBodyTxt.text = $"{fromUser} (Elo {fromElo}) muốn thêm bạn vào danh sách bạn bè.";
+            if (_friendRequestModal != null) _friendRequestModal.SetActive(true);
+            else ShowToast($"{fromUser} đã gửi lời mời kết bạn.", ToastType.Info);
+        }
+
+        private void HandleFriendRequestUpdated(string username, bool accepted, string requestId)
+        {
+            ShowToast(accepted ? $"{username} đã chấp nhận lời mời kết bạn." : $"{username} đã từ chối lời mời kết bạn.", ToastType.Info);
+        }
+
         private void UpdateOnlinePlayersUI(List<OnlinePlayerInfo> players)
         {
-            UpdateRightFriendsDrawerUI(players);
+            // The online-player modal is separate from the real friends drawer.
+            if (OnlineMultiplayerManager.Instance != null)
+                UpdateFriendsUI(OnlineMultiplayerManager.Instance.CachedFriends);
 
             if (_onlinePlayersContainer == null) return;
             foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
@@ -11954,14 +12017,49 @@ namespace MechChess.UI
 
                 CreateTextComp(rowObj.transform, $"●  {targetName} (Elo {targetElo})", 18, FontStyle.Bold, ColTextWhite, font, new Vector2(-100f, 0f), new Vector2(320f, 30f));
 
-                CreateMenuActionButton(rowObj.transform, "BtnInvite", AegisLocalization.T("THÁCH ĐẤU", "CHALLENGE"), new Vector2(210f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 16, () =>
+                CreateMenuActionButton(rowObj.transform, "BtnInvite", AegisLocalization.T("THÊM BẠN", "ADD FRIEND"), new Vector2(210f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 16, () =>
                 {
                     if (_friendTargetInput != null) _friendTargetInput.text = targetName;
-                    SendFriendChallenge(targetName);
+                    SendFriendRequest(targetName);
                 }, font, ColGoldBorder, 1.2f);
 
                 _onlinePlayerRowObjs.Add(rowObj);
             }
+        }
+
+        private void BuildIncomingFriendRequestModal(Transform parent, Font font)
+        {
+            _friendRequestModal = CreateModalOverlay(parent, "IncomingFriendRequestOverlay");
+            GameObject cardObj = new GameObject("FriendRequestCard");
+            cardObj.transform.SetParent(_friendRequestModal.transform, false);
+            Image cardImg = cardObj.AddComponent<Image>();
+            cardImg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(600, 320, 24f, ColGlassFill, ColCyanBorder, 2f);
+            cardImg.type = Image.Type.Sliced;
+            cardObj.GetComponent<RectTransform>().sizeDelta = new Vector2(600f, 320f);
+
+            CreateTextComp(cardObj.transform, "LỜI MỜI KẾT BẠN", 22, FontStyle.Bold, ColGoldBorder, font, new Vector2(0f, 105f), new Vector2(540f, 40f));
+            GameObject bodyObj = new GameObject("FriendRequestBody");
+            bodyObj.transform.SetParent(cardObj.transform, false);
+            _friendRequestBodyTxt = bodyObj.AddComponent<Text>();
+            _friendRequestBodyTxt.font = font;
+            _friendRequestBodyTxt.fontSize = 19;
+            _friendRequestBodyTxt.alignment = TextAnchor.MiddleCenter;
+            _friendRequestBodyTxt.color = ColTextWhite;
+            _friendRequestBodyTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _friendRequestBodyTxt.verticalOverflow = VerticalWrapMode.Overflow;
+            bodyObj.GetComponent<RectTransform>().sizeDelta = new Vector2(520f, 100f);
+
+            CreateMenuActionButton(cardObj.transform, "BtnAcceptFriendRequest", "CHẤP NHẬN", new Vector2(-110f, -85f), new Vector2(180f, 48f), ColGoldCta, ColDarkBtnText, 17, () =>
+            {
+                OnlineMultiplayerManager.Instance?.RespondToFriendRequest(_incomingFriendRequestId, true);
+                _friendRequestModal.SetActive(false);
+            }, font, ColGoldBorder, 1.5f);
+            CreateMenuActionButton(cardObj.transform, "BtnDeclineFriendRequest", "TỪ CHỐI", new Vector2(110f, -85f), new Vector2(180f, 48f), ColGlassFill, ColTextMuted, 17, () =>
+            {
+                OnlineMultiplayerManager.Instance?.RespondToFriendRequest(_incomingFriendRequestId, false);
+                _friendRequestModal.SetActive(false);
+            }, font, ColMutedBorder, 1.2f);
+            _friendRequestModal.SetActive(false);
         }
 
         private void BuildIncomingChallengeModal(Transform parent, Font font)

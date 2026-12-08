@@ -196,7 +196,7 @@ Hoặc dùng `start-backend.bat` / `docker-compose up --build`.
 
 ### E. Migration cơ sở dữ liệu production
 
-Docker chạy `alembic upgrade head` trước khi khởi động FastAPI. Chuỗi migration hiện tại là `5f1e2a7b9c44` và có hỗ trợ schema legacy đã tồn tại bảng nhưng chưa có `alembic_version`.
+Docker chạy `alembic upgrade head` trước khi khởi động FastAPI. Chuỗi migration hiện tại là `6c4f8d2e1b77` và có hỗ trợ schema legacy đã tồn tại bảng nhưng chưa có `alembic_version`. Migration mới thêm quan hệ bạn bè (`friendships`) và lời mời kết bạn (`friend_requests`).
 
 Nếu chạy thủ công, thực hiện trong thư mục `backend-ai-docker` sau khi kiểm tra đúng `DATABASE_URL`:
 

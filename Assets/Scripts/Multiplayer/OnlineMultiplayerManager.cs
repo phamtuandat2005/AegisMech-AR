@@ -21,6 +21,34 @@ namespace MechChess.Multiplayer
     }
 
     [Serializable]
+    public class FriendInfo
+    {
+        public string username;
+        public int elo;
+        public bool is_online;
+        public string status;
+    }
+
+    [Serializable]
+    internal class FriendListResponse
+    {
+        public FriendInfo[] friends;
+        public int incoming_requests;
+    }
+
+    [Serializable]
+    internal class FriendUsernameRequest
+    {
+        public string username;
+    }
+
+    [Serializable]
+    internal class FriendRequestDecision
+    {
+        public bool accepted;
+    }
+
+    [Serializable]
     public class PlayerSearchResult
     {
         public string username;
@@ -72,9 +100,11 @@ namespace MechChess.Multiplayer
         public string time_control;
         public string invite_id;
         public string from_username;
+        public string username;
         public int from_elo;
         public string target_username;
         public bool accepted;
+        public string request_id;
 
         // Presence & Heartbeat extensions
         public double server_time;
@@ -140,14 +170,18 @@ namespace MechChess.Multiplayer
         public event Action<string, int, string, string> OnFriendInviteReceivedEvent; // fromUser, fromElo, inviteId, roomId
         public event Action<string> OnFriendInviteDeclinedEvent;
         public event Action<string> OnInviteErrorEvent;
+        public event Action<string, int, string> OnFriendRequestReceivedEvent;
+        public event Action<string, bool, string> OnFriendRequestUpdatedEvent;
         public event Action OnMatchmakingSearchingEvent;
         public event Action OnMatchmakingCancelledEvent;
         public event Action<string> OnMatchmakingErrorEvent;
         public event Action<string> OnMatchmakingStatusChanged;
         public event Action<string> OnSessionSupersededEvent;
         public event Action<List<OnlinePlayerInfo>> OnOnlinePlayersUpdatedEvent;
+        public event Action<List<FriendInfo>> OnFriendsUpdatedEvent;
 
         public List<OnlinePlayerInfo> CachedOnlinePlayers { get; private set; } = new List<OnlinePlayerInfo>();
+        public List<FriendInfo> CachedFriends { get; private set; } = new List<FriendInfo>();
         public const string PrefsKeyServerHost = "AegisMech_ServerHost";
         private const string PrefsKeyGuestHandle = "AegisMech_GuestHandle";
 
@@ -370,6 +404,7 @@ namespace MechChess.Multiplayer
 
                 _ = ReceiveLobbyLoop(ws, cts.Token, mySession);
                 _ = SendHeartbeatLoop(ws, cts.Token, mySession, isLobby: true);
+                EnqueueMainThread(RefreshFriends);
 
                 if (IsSearchingMatch && !_searchRequestSentForCurrentSession)
                 {
@@ -656,6 +691,98 @@ namespace MechChess.Multiplayer
             }
         }
 
+        public void RefreshFriends()
+        {
+            StartCoroutine(RefreshFriendsRoutine());
+        }
+
+        private System.Collections.IEnumerator RefreshFriendsRoutine()
+        {
+            string baseUrl = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.backendApiBaseUrl
+                : "https://aegismech-ar.onrender.com";
+            using (UnityWebRequest req = UnityWebRequest.Get($"{baseUrl.TrimEnd('/')}/api/friends"))
+            {
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                    req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+                if (req.result != UnityWebRequest.Result.Success)
+                {
+                    Debug.LogWarning($"[OnlineMultiplayer] Friend list request failed: {req.responseCode} {req.error}");
+                    yield break;
+                }
+                try
+                {
+                    FriendListResponse payload = JsonUtility.FromJson<FriendListResponse>(req.downloadHandler.text);
+                    CachedFriends.Clear();
+                    if (payload != null && payload.friends != null)
+                        CachedFriends.AddRange(payload.friends);
+                    OnFriendsUpdatedEvent?.Invoke(CachedFriends);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[OnlineMultiplayer] Friend list parse failed: {ex.Message}");
+                }
+            }
+        }
+
+        public void SendFriendRequest(string targetUsername)
+        {
+            StartCoroutine(SendFriendRequestRoutine(targetUsername));
+        }
+
+        private System.Collections.IEnumerator SendFriendRequestRoutine(string targetUsername)
+        {
+            string baseUrl = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.backendApiBaseUrl
+                : "https://aegismech-ar.onrender.com";
+            string body = JsonUtility.ToJson(new FriendUsernameRequest { username = targetUsername.Trim() });
+            using (UnityWebRequest req = new UnityWebRequest($"{baseUrl.TrimEnd('/')}/api/friends/requests", "POST"))
+            {
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                    req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+                if (req.result != UnityWebRequest.Result.Success)
+                {
+                    UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Không thể gửi lời mời: {req.error}");
+                    yield break;
+                }
+                UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Đã gửi lời mời tới {targetUsername.Trim()}.");
+            }
+        }
+
+        public void RespondToFriendRequest(string requestId, bool accepted)
+        {
+            StartCoroutine(RespondToFriendRequestRoutine(requestId, accepted));
+        }
+
+        private System.Collections.IEnumerator RespondToFriendRequestRoutine(string requestId, bool accepted)
+        {
+            string baseUrl = UserAccountManager.Instance != null
+                ? UserAccountManager.Instance.backendApiBaseUrl
+                : "https://aegismech-ar.onrender.com";
+            string body = JsonUtility.ToJson(new FriendRequestDecision { accepted = accepted });
+            using (UnityWebRequest req = new UnityWebRequest($"{baseUrl.TrimEnd('/')}/api/friends/requests/{UnityWebRequest.EscapeURL(requestId)}/respond", "POST"))
+            {
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
+                    req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
+                req.timeout = 10;
+                yield return req.SendWebRequest();
+                if (req.result == UnityWebRequest.Result.Success)
+                    RefreshFriends();
+                else
+                    UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Không thể xử lý lời mời: {req.error}");
+            }
+        }
+
         public async void RespondToFriendInvite(string inviteId, string fromUsername, string roomId, bool accept)
         {
             if (!IsLobbyConnected)
@@ -789,6 +916,15 @@ namespace MechChess.Multiplayer
 
                         case "friend_invite_received":
                             OnFriendInviteReceivedEvent?.Invoke(packet.from_username, packet.from_elo, packet.invite_id, packet.room_id);
+                            break;
+
+                        case "friend_request_received":
+                            OnFriendRequestReceivedEvent?.Invoke(packet.from_username, packet.from_elo, packet.request_id);
+                            break;
+
+                        case "friend_request_updated":
+                            OnFriendRequestUpdatedEvent?.Invoke(packet.username, packet.accepted, packet.request_id);
+                            RefreshFriends();
                             break;
 
                         case "invite_declined":

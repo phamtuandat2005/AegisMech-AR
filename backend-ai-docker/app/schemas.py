@@ -52,6 +52,35 @@ class PlayerStatsResponse(BaseModel):
     win_streak: int
     highest_elo: int
 
+
+class FriendRequestCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50)
+
+
+class FriendRequestRespond(BaseModel):
+    accepted: bool
+
+
+class FriendResponse(BaseModel):
+    username: str
+    elo: int
+    is_online: bool
+    status: str
+
+
+class FriendListResponse(BaseModel):
+    friends: List[FriendResponse]
+    incoming_requests: int = 0
+
+
+class FriendRequestResponse(BaseModel):
+    id: str
+    username: str
+    elo: int
+    is_online: bool
+    status: str
+    created_at: str
+
 class MatchStartRequest(BaseModel):
     opponent_name: Optional[str] = "Cyber AI"
     is_ai: Optional[bool] = False

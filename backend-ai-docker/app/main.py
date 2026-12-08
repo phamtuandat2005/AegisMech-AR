@@ -31,7 +31,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 # pyrefly: ignore[missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, and_, or_, desc, func
+from sqlalchemy.exc import IntegrityError
 
 from app.database import check_database_connection, close_database, get_db, init_db
 from app import crud
@@ -54,7 +55,7 @@ from app.security import (
     match_ticket_manager,
     rate_limiter
 )
-from app.models import Player, MatchTicket
+from app.models import Player, MatchTicket, Friendship, FriendRequest
 from app.schemas import (
     LoginRequest as DBLoginRequest,
     LoginResponse,
@@ -69,7 +70,12 @@ from app.schemas import (
     GoogleAuthRequest,
     GooglePollResponse,
     AnalyzeMatchRequest,
-    GameAnalysisResponse
+    GameAnalysisResponse,
+    FriendRequestCreate,
+    FriendRequestRespond,
+    FriendResponse,
+    FriendListResponse,
+    FriendRequestResponse
 )
 from app.chess_analyzer import analyze_chess_game
 from app.presence import presence_manager, PlayerStatus, PresenceClient
@@ -1870,6 +1876,209 @@ def get_online_players():
         ]
     }
 
+
+def _friend_pair(first: uuid.UUID, second: uuid.UUID) -> Tuple[uuid.UUID, uuid.UUID]:
+    """Store an undirected friendship in one deterministic order."""
+    return (first, second) if str(first) < str(second) else (second, first)
+
+
+async def _are_friends(db: AsyncSession, first: uuid.UUID, second: uuid.UUID) -> bool:
+    user_id, friend_id = _friend_pair(first, second)
+    result = await db.execute(
+        select(Friendship.id).where(
+            Friendship.user_id == user_id,
+            Friendship.friend_id == friend_id,
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+def _presence_for(username: str) -> Tuple[bool, str]:
+    client = presence_manager.clients.get(username.casefold())
+    return (client is not None, client.status.value if client else "offline")
+
+
+@app.get("/api/friends", response_model=FriendListResponse)
+async def get_friends_api(
+    current_user: Player = Depends(get_current_player),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return only accepted friends; online state comes from the live lobby presence."""
+    rows = await db.scalars(
+        select(Friendship).where(
+            or_(
+                Friendship.user_id == current_user.id,
+                Friendship.friend_id == current_user.id,
+            )
+        ).order_by(desc(Friendship.created_at))
+    )
+    friendships = list(rows.all())
+    friend_ids = [
+        row.friend_id if row.user_id == current_user.id else row.user_id
+        for row in friendships
+    ]
+    players = {}
+    if friend_ids:
+        friend_rows = await db.scalars(select(Player).where(Player.id.in_(friend_ids)))
+        players = {player.id: player for player in friend_rows.all()}
+
+    incoming_count = await db.scalar(
+        select(func.count(FriendRequest.id)).where(
+            FriendRequest.receiver_id == current_user.id,
+            FriendRequest.status == "pending",
+        )
+    )
+    friends = []
+    for friend_id in friend_ids:
+        player = players.get(friend_id)
+        if not player:
+            continue
+        is_online, player_status = _presence_for(player.username)
+        friends.append(FriendResponse(
+            username=player.username,
+            elo=player.stats.elo if player.stats else 1500,
+            is_online=is_online,
+            status=player_status,
+        ))
+    return FriendListResponse(friends=friends, incoming_requests=int(incoming_count or 0))
+
+
+@app.get("/api/friends/requests", response_model=List[FriendRequestResponse])
+async def get_friend_requests_api(
+    current_user: Player = Depends(get_current_player),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return pending incoming requests for the authenticated player."""
+    requests = await db.scalars(
+        select(FriendRequest)
+        .where(
+            FriendRequest.receiver_id == current_user.id,
+            FriendRequest.status == "pending",
+        )
+        .order_by(desc(FriendRequest.created_at))
+    )
+    request_rows = list(requests.all())
+    sender_ids = [item.sender_id for item in request_rows]
+    senders = {}
+    if sender_ids:
+        sender_rows = await db.scalars(select(Player).where(Player.id.in_(sender_ids)))
+        senders = {player.id: player for player in sender_rows.all()}
+    return [
+        FriendRequestResponse(
+            id=str(item.id),
+            username=senders[item.sender_id].username,
+            elo=senders[item.sender_id].stats.elo if senders[item.sender_id].stats else 1500,
+            is_online=_presence_for(senders[item.sender_id].username)[0],
+            status=_presence_for(senders[item.sender_id].username)[1],
+            created_at=item.created_at.isoformat(),
+        )
+        for item in request_rows
+        if item.sender_id in senders
+    ]
+
+
+@app.post("/api/friends/requests", response_model=FriendRequestResponse, status_code=201)
+async def create_friend_request_api(
+    req: FriendRequestCreate,
+    current_user: Player = Depends(get_current_player),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a request; accepting it is required before either player is a friend."""
+    target_name = req.username.strip()
+    target = await db.scalar(select(Player).where(Player.username.ilike(target_name)))
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người chơi này.")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Không thể tự kết bạn với chính mình.")
+    if await _are_friends(db, current_user.id, target.id):
+        raise HTTPException(status_code=409, detail="Hai người đã là bạn bè.")
+
+    pending = await db.scalar(
+        select(FriendRequest).where(
+            FriendRequest.status == "pending",
+            or_(
+                and_(FriendRequest.sender_id == current_user.id, FriendRequest.receiver_id == target.id),
+                and_(FriendRequest.sender_id == target.id, FriendRequest.receiver_id == current_user.id),
+            ),
+        )
+    )
+    if pending:
+        raise HTTPException(status_code=409, detail="Đã có lời mời kết bạn đang chờ xử lý.")
+
+    friend_request = FriendRequest(sender_id=current_user.id, receiver_id=target.id)
+    db.add(friend_request)
+    await db.commit()
+    await db.refresh(friend_request)
+
+    target_client = presence_manager.clients.get(target.username.casefold())
+    if target_client:
+        try:
+            await target_client.websocket.send_json({
+                "type": "friend_request_received",
+                "request_id": str(friend_request.id),
+                "from_username": current_user.username,
+                "from_elo": current_user.stats.elo if current_user.stats else 1500,
+            })
+        except Exception:
+            logger.debug("Could not notify online friend-request recipient", exc_info=True)
+
+    is_online, player_status = _presence_for(target.username)
+    return FriendRequestResponse(
+        id=str(friend_request.id), username=target.username,
+        elo=target.stats.elo if target.stats else 1500,
+        is_online=is_online, status=player_status,
+        created_at=friend_request.created_at.isoformat(),
+    )
+
+
+@app.post("/api/friends/requests/{request_id}/respond")
+async def respond_friend_request_api(
+    request_id: uuid.UUID,
+    req: FriendRequestRespond,
+    current_user: Player = Depends(get_current_player),
+    db: AsyncSession = Depends(get_db),
+):
+    """Accept/reject only requests addressed to the authenticated player."""
+    friend_request = await db.scalar(
+        select(FriendRequest).where(
+            FriendRequest.id == request_id,
+            FriendRequest.receiver_id == current_user.id,
+            FriendRequest.status == "pending",
+        )
+    )
+    if not friend_request:
+        raise HTTPException(status_code=404, detail="Lời mời không tồn tại hoặc đã được xử lý.")
+
+    now = datetime.now(timezone.utc)
+    if req.accepted:
+        user_id, friend_id = _friend_pair(friend_request.sender_id, friend_request.receiver_id)
+        if not await _are_friends(db, user_id, friend_id):
+            db.add(Friendship(user_id=user_id, friend_id=friend_id))
+        friend_request.status = "accepted"
+    else:
+        friend_request.status = "rejected"
+    friend_request.responded_at = now
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Quan hệ bạn bè đã được cập nhật ở phiên khác.")
+
+    sender = await db.get(Player, friend_request.sender_id)
+    if sender:
+        sender_client = presence_manager.clients.get(sender.username.casefold())
+        if sender_client:
+            try:
+                await sender_client.websocket.send_json({
+                    "type": "friend_request_updated",
+                    "request_id": str(friend_request.id),
+                    "accepted": req.accepted,
+                    "username": current_user.username,
+                })
+            except Exception:
+                logger.debug("Could not notify friend-request sender", exc_info=True)
+    return {"success": True, "accepted": req.accepted}
+
 @app.get("/api/matchmaking/status")
 def get_matchmaking_status():
     return {
@@ -2031,12 +2240,21 @@ async def lobby_ws(
                         "type": "invite_error",
                         "message": "Bạn không thể tự mời chính mình thi đấu!"
                     })
-                elif target_client.status == PlayerStatus.IN_GAME:
-                    await websocket.send_json({
-                        "type": "invite_error",
-                        "message": f"Người chơi '{target_client.username}' hiện đang trong trận đấu khác!"
-                    })
                 else:
+                    target_player = await crud.get_player_by_username(db, target_client.username)
+                    if not target_player or not await _are_friends(db, db_player.id, target_player.id):
+                        await websocket.send_json({
+                            "type": "invite_error",
+                            "message": "Chỉ có thể thách đấu người đã là bạn bè."
+                        })
+                        continue
+                    if target_client.status == PlayerStatus.IN_GAME:
+                        await websocket.send_json({
+                            "type": "invite_error",
+                            "message": f"Người chơi '{target_client.username}' hiện đang trong trận đấu khác!"
+                        })
+                        continue
+
                     invite_id = uuid.uuid4().hex[:6].upper()
                     duel_room = f"DUEL_{invite_id}"
                     room_manager.get_or_create_room(duel_room)
@@ -2053,7 +2271,7 @@ async def lobby_ws(
                         "room_id": duel_room
                     })
                     logger.info(f"[FriendDuel] '{display_name}' sent duel challenge to '{target_client.username}' ({duel_room})")
-
+                    continue
             elif msg_type == "respond_invite":
                 invite_id = data.get("invite_id")
                 accepted = data.get("accepted", False)
