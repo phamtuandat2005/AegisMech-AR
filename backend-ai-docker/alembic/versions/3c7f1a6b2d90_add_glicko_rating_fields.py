@@ -17,9 +17,14 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("player_stats", sa.Column("rating_deviation", sa.Float(), nullable=False, server_default="350.0"))
-    op.add_column("player_stats", sa.Column("volatility", sa.Float(), nullable=False, server_default="0.06"))
-    op.add_column("player_stats", sa.Column("is_provisional", sa.Boolean(), nullable=False, server_default=sa.true()))
+    bind = op.get_bind()
+    existing_columns = {column["name"] for column in sa.inspect(bind).get_columns("player_stats")}
+    if "rating_deviation" not in existing_columns:
+        op.add_column("player_stats", sa.Column("rating_deviation", sa.Float(), nullable=False, server_default="350.0"))
+    if "volatility" not in existing_columns:
+        op.add_column("player_stats", sa.Column("volatility", sa.Float(), nullable=False, server_default="0.06"))
+    if "is_provisional" not in existing_columns:
+        op.add_column("player_stats", sa.Column("is_provisional", sa.Boolean(), nullable=False, server_default=sa.true()))
 
     # Accounts created by the old code with no rated games were placeholders at
     # 400. Move only those untouched placeholders to the shared 1500 baseline;
