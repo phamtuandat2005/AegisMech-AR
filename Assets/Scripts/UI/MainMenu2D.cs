@@ -11841,14 +11841,14 @@ namespace MechChess.UI
             _friendMyNameTxt = mnObj.AddComponent<Text>();
             _friendMyNameTxt.text = AegisLocalization.T("Tên của bạn: ...", "Your name: ...");
             _friendMyNameTxt.font = font;
-            _friendMyNameTxt.fontSize = 18;
+            _friendMyNameTxt.fontSize = 16;
             _friendMyNameTxt.alignment = TextAnchor.MiddleCenter;
             _friendMyNameTxt.color = ColAntiqueBrown;
             _friendMyNameTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
             _friendMyNameTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform mnRt = mnObj.GetComponent<RectTransform>();
-            mnRt.anchoredPosition = new Vector2(0f, 205f);
-            mnRt.sizeDelta = new Vector2(600f, 36f);
+            mnRt.anchoredPosition = new Vector2(0f, 178f);
+            mnRt.sizeDelta = new Vector2(600f, 48f);
 
             _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Nhập tên bạn bè (vd: DatIT, PhamVaA)...", "Enter friend name (e.g. DatIT, PhamVaA)..."), new Vector2(-75f, 145f), new Vector2(390f, 48f), font);
             if (_friendTargetInput != null)
@@ -13483,16 +13483,19 @@ namespace MechChess.UI
             t.font = font;
             t.fontSize = 24;
             t.fontStyle = FontStyle.Bold;
-            t.alignment = TextAnchor.MiddleLeft;
+            t.alignment = TextAnchor.MiddleCenter;
             t.color = new Color(1f, 0.90f, 0.64f);
-            t.horizontalOverflow = HorizontalWrapMode.Overflow;
+            t.resizeTextForBestFit = true;
+            t.resizeTextMinSize = 14;
+            t.resizeTextMaxSize = 24;
+            t.horizontalOverflow = HorizontalWrapMode.Wrap;
             t.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform trt = titleObj.GetComponent<RectTransform>();
             trt.anchorMin = new Vector2(0f, 0.5f);
-            trt.anchorMax = new Vector2(0f, 0.5f);
-            trt.pivot = new Vector2(0f, 0.5f);
-            trt.anchoredPosition = new Vector2(18f, 0f);
-            trt.sizeDelta = new Vector2(480f, 36f);
+            trt.anchorMax = new Vector2(1f, 0.5f);
+            trt.pivot = new Vector2(0.5f, 0.5f);
+            trt.anchoredPosition = new Vector2(-18f, 0f);
+            trt.sizeDelta = new Vector2(-78f, 36f);
 
             // Close ✕ button
             GameObject closeBtn = new GameObject("BtnClose");
