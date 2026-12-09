@@ -2999,7 +2999,10 @@ namespace MechChess.UI
                 stObj.transform.SetParent(cardObj.transform, false);
                 Text st = stObj.AddComponent<Text>();
                 bool isInMatch = statusText.Contains("đấu") || statusText.Contains("match");
-                st.text = isInMatch ? $"<color=#EAB308>{statusText}</color>" : $"<color=#22C55E>{statusText}</color>";
+                st.text = statusText;
+                st.color = friendRecord != null && !friendRecord.is_online
+                    ? ColTextMuted
+                    : (isInMatch ? new Color(0.92f, 0.70f, 0.03f) : new Color(0.13f, 0.77f, 0.36f));
                 st.font = font;
                 st.fontSize = 11;
                 st.alignment = TextAnchor.MiddleLeft;
@@ -11811,9 +11814,9 @@ namespace MechChess.UI
             {
                 OnlineMultiplayerManager.Instance.ConnectToLobby();
                 OnlineMultiplayerManager.Instance.RefreshFriends();
-                UpdateOnlinePlayersUI(OnlineMultiplayerManager.Instance.CachedOnlinePlayers);
                 UpdateFriendsUI(OnlineMultiplayerManager.Instance.CachedFriends);
             }
+            ShowFriendSearchHint();
             _friendModal.SetActive(true);
             AegisAudioManager.PlayModalOpen();
         }
@@ -11833,7 +11836,9 @@ namespace MechChess.UI
 
             RectTransform cardRt = cardObj.GetComponent<RectTransform>();
             cardRt.anchoredPosition = Vector2.zero;
-            cardRt.sizeDelta = new Vector2(680f, 580f);
+            // Reserve a dedicated vertical band for identity, search, feedback, and results.
+            // The old coordinates made the identity banner overlap the search input.
+            cardRt.sizeDelta = new Vector2(680f, 620f);
 
             CreateModalHeader(cardObj.transform, AegisLocalization.T("THÁCH ĐẤU BẠN BÈ", "CHALLENGE FRIEND"), () => _friendModal.SetActive(false), font);
 
@@ -11848,10 +11853,10 @@ namespace MechChess.UI
             _friendMyNameTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
             _friendMyNameTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform mnRt = mnObj.GetComponent<RectTransform>();
-            mnRt.anchoredPosition = new Vector2(0f, 178f);
+            mnRt.anchoredPosition = new Vector2(0f, 194f);
             mnRt.sizeDelta = new Vector2(600f, 48f);
 
-            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Tìm username người chơi...", "Search player username..."), new Vector2(0f, 145f), new Vector2(560f, 48f), font);
+            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Tìm tất cả người chơi (ít nhất 3 ký tự)...", "Search all players (at least 3 characters)..."), new Vector2(0f, 126f), new Vector2(560f, 48f), font);
             if (_friendTargetInput != null)
                 _friendTargetInput.onValueChanged.AddListener(QueueFriendSearch);
 
@@ -11866,17 +11871,17 @@ namespace MechChess.UI
             _friendStatusTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
             _friendStatusTxt.verticalOverflow = VerticalWrapMode.Overflow;
             RectTransform fsRt = fsObj.GetComponent<RectTransform>();
-            fsRt.anchoredPosition = new Vector2(0f, 100f);
+            fsRt.anchoredPosition = new Vector2(0f, 82f);
             fsRt.sizeDelta = new Vector2(580f, 26f);
 
             GameObject containerObj = new GameObject("OnlinePlayersContainer");
             containerObj.transform.SetParent(cardObj.transform, false);
             _onlinePlayersContainer = containerObj.transform;
             RectTransform cRt = containerObj.AddComponent<RectTransform>();
-            cRt.anchoredPosition = new Vector2(0f, 45f);
-            cRt.sizeDelta = new Vector2(580f, 240f);
+            cRt.anchoredPosition = new Vector2(0f, -62f);
+            cRt.sizeDelta = new Vector2(580f, 260f);
 
-            CreateMenuActionButton(cardObj.transform, "BtnCloseFriendModal", AegisLocalization.T("ĐÓNG", "CLOSE"), new Vector2(0f, -240f), new Vector2(180f, 42f), ColAntiqueBrown, new Color(1f, 0.90f, 0.64f), 16, () => _friendModal.SetActive(false), font, ColGoldBorder, 1.2f);
+            CreateMenuActionButton(cardObj.transform, "BtnCloseFriendModal", AegisLocalization.T("ĐÓNG", "CLOSE"), new Vector2(0f, -266f), new Vector2(180f, 42f), ColAntiqueBrown, new Color(1f, 0.90f, 0.64f), 16, () => _friendModal.SetActive(false), font, ColGoldBorder, 1.2f);
 
             _friendModal.SetActive(false);
         }
@@ -11884,15 +11889,14 @@ namespace MechChess.UI
         private void QueueFriendSearch(string query)
         {
             if (_friendSearchCoroutine != null)
+            {
                 StopCoroutine(_friendSearchCoroutine);
-            _friendSearchCoroutine = StartCoroutine(DelayedFriendSearch(query));
-        }
+                _friendSearchCoroutine = null;
+            }
 
-        private System.Collections.IEnumerator DelayedFriendSearch(string query)
-        {
-            yield return new WaitForSecondsRealtime(0.3f);
+            // Search immediately once the minimum query length is reached.
+            // This avoids a delayed UI state and stale coroutine work.
             SearchFriendDirectory(query);
-            _friendSearchCoroutine = null;
         }
 
         private void SearchFriendDirectory(string query)
@@ -11900,15 +11904,62 @@ namespace MechChess.UI
             string cleanQuery = query == null ? "" : query.Trim();
             if (cleanQuery.Length < 3)
             {
-                UpdateOnlinePlayersUI(OnlineMultiplayerManager.Instance?.CachedOnlinePlayers);
+                ShowFriendSearchHint();
                 return;
             }
-            OnlineMultiplayerManager.Instance?.SearchPlayers(cleanQuery, UpdateFriendSearchResults);
+            OnlineMultiplayerManager multiplayer = OnlineMultiplayerManager.Instance;
+            if (multiplayer == null)
+            {
+                if (_friendStatusTxt != null)
+                    _friendStatusTxt.text = "<color=#EF4444>Chưa thể kết nối dịch vụ người chơi.</color>";
+                return;
+            }
+
+            if (_friendStatusTxt != null)
+                _friendStatusTxt.text = AegisLocalization.T("<color=#B99A61>Đang tìm người chơi...</color>", "<color=#B99A61>Searching players...</color>");
+
+            multiplayer.SearchPlayers(
+                cleanQuery,
+                results =>
+                {
+                    if (_friendTargetInput == null || !string.Equals(_friendTargetInput.text.Trim(), cleanQuery, StringComparison.OrdinalIgnoreCase)) return;
+                    if (_friendStatusTxt != null) _friendStatusTxt.text = "";
+                    UpdateFriendSearchResults(cleanQuery, results);
+                },
+                error =>
+                {
+                    // Do not hide transport or server failures as an empty result set.
+                    if (_friendTargetInput == null || !string.Equals(_friendTargetInput.text.Trim(), cleanQuery, StringComparison.OrdinalIgnoreCase)) return;
+                    if (_friendStatusTxt != null)
+                        _friendStatusTxt.text = $"<color=#EF4444>{error}</color>";
+                });
         }
 
-        private void UpdateFriendSearchResults(List<PlayerSearchResult> results)
+        private void ShowFriendSearchHint()
         {
             if (_onlinePlayersContainer == null) return;
+            foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
+            _onlinePlayerRowObjs.Clear();
+
+            CreateTextComp(
+                _onlinePlayersContainer,
+                AegisLocalization.T("Nhập ít nhất 3 ký tự để tìm người chơi trên toàn hệ thống.", "Enter at least 3 characters to search all players."),
+                16,
+                FontStyle.Italic,
+                ColTextMuted,
+                GetDefaultFont(),
+                new Vector2(0f, -40f),
+                new Vector2(520f, 40f));
+        }
+
+        private void UpdateFriendSearchResults(string requestedQuery, List<PlayerSearchResult> results)
+        {
+            if (_onlinePlayersContainer == null) return;
+
+            // Ignore delayed responses for a query the player has already replaced.
+            string currentQuery = _friendTargetInput == null ? "" : _friendTargetInput.text.Trim();
+            if (!string.Equals(currentQuery, requestedQuery, StringComparison.OrdinalIgnoreCase)) return;
+
             foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
             _onlinePlayerRowObjs.Clear();
 
@@ -11919,7 +11970,9 @@ namespace MechChess.UI
                 return;
             }
 
-            for (int i = 0; i < Mathf.Min(results.Count, 10); i++)
+            // Four rows fit the modal's reserved results area. More results remain
+            // available by refining the query instead of drawing over the close button.
+            for (int i = 0; i < Mathf.Min(results.Count, 4); i++)
             {
                 PlayerSearchResult player = results[i];
                 if (player == null) continue;
@@ -11934,21 +11987,19 @@ namespace MechChess.UI
 
                 string status = player.is_online ? "● ONLINE" : "○ OFFLINE";
                 Color statusColor = player.is_online ? new Color(0.25f, 0.85f, 0.45f) : ColTextMuted;
-                CreateTextComp(rowObj.transform, $"{player.username}  •  Elo {player.elo}  •  {status}", 14, FontStyle.Bold, statusColor, font, new Vector2(-145f, 0f), new Vector2(270f, 30f), TextAnchor.MiddleLeft);
+                CreateTextComp(rowObj.transform, $"{player.username}  •  Elo {player.elo}  •  {status}", 14, FontStyle.Bold, statusColor, font, new Vector2(-150f, 0f), new Vector2(290f, 30f), TextAnchor.MiddleLeft);
 
                 string targetName = player.username;
-                CreateMenuActionButton(rowObj.transform, "BtnChallenge", "THÁCH ĐẤU", new Vector2(140f, 0f), new Vector2(110f, 34f),
-                    player.is_online ? ColGoldCta : ColGlassFill,
-                    player.is_online ? ColDarkBtnText : ColTextMuted, 13, () =>
+                bool isAlreadyFriend = OnlineMultiplayerManager.Instance != null &&
+                    OnlineMultiplayerManager.Instance.CachedFriends.Exists(friend => friend != null &&
+                        string.Equals(friend.username, targetName, StringComparison.OrdinalIgnoreCase));
+                GameObject addButtonObj = CreateMenuActionButton(rowObj.transform, "BtnAddFriend", isAlreadyFriend ? "ĐÃ LÀ BẠN" : "KẾT BẠN", new Vector2(210f, 0f), new Vector2(140f, 34f),
+                    isAlreadyFriend ? ColGlassFill : ColGoldCta,
+                    isAlreadyFriend ? ColTextMuted : ColDarkBtnText, 13, () =>
                     {
-                        if (player.is_online) SendFriendChallenge(targetName);
-                        else if (_friendStatusTxt != null) _friendStatusTxt.text = "<color=#EF4444>Người chơi đang offline.</color>";
-                    }, font, player.is_online ? ColGoldBorder : ColMutedBorder, 1.2f);
-
-                CreateMenuActionButton(rowObj.transform, "BtnAddFriend", "KẾT BẠN", new Vector2(250f, 0f), new Vector2(100f, 34f), ColGlassFill, ColTextWhite, 13, () =>
-                {
-                    SendFriendRequest(targetName);
-                }, font, ColGoldBorder, 1.2f);
+                    if (!isAlreadyFriend) SendFriendRequest(targetName);
+                }, font, isAlreadyFriend ? ColMutedBorder : ColGoldBorder, 1.2f);
+                addButtonObj.GetComponent<Button>().interactable = !isAlreadyFriend;
                 _onlinePlayerRowObjs.Add(rowObj);
             }
         }

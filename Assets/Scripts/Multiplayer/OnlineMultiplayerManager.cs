@@ -671,12 +671,12 @@ namespace MechChess.Multiplayer
             }
         }
 
-        public void SearchPlayers(string query, Action<List<PlayerSearchResult>> onComplete)
+        public void SearchPlayers(string query, Action<List<PlayerSearchResult>> onComplete, Action<string> onError = null)
         {
-            StartCoroutine(SearchPlayersRoutine(query, onComplete));
+            StartCoroutine(SearchPlayersRoutine(query, onComplete, onError));
         }
 
-        private System.Collections.IEnumerator SearchPlayersRoutine(string query, Action<List<PlayerSearchResult>> onComplete)
+        private System.Collections.IEnumerator SearchPlayersRoutine(string query, Action<List<PlayerSearchResult>> onComplete, Action<string> onError)
         {
             string baseUrl = UserAccountManager.Instance != null
                 ? UserAccountManager.Instance.backendApiBaseUrl
@@ -689,21 +689,28 @@ namespace MechChess.Multiplayer
                 req.timeout = 10;
                 yield return req.SendWebRequest();
 
-                var results = new List<PlayerSearchResult>();
-                if (req.result == UnityWebRequest.Result.Success)
+                if (req.result != UnityWebRequest.Result.Success)
                 {
-                    try
-                    {
-                        var payload = JsonUtility.FromJson<PlayerSearchResponse>(req.downloadHandler.text);
-                        if (payload != null && payload.matches != null)
-                            results.AddRange(payload.matches);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[OnlineMultiplayer] Player search parse failed: {ex.Message}");
-                    }
+                    string detail = $"Không thể tìm người chơi (HTTP {req.responseCode}: {req.error}).";
+                    Debug.LogWarning($"[OnlineMultiplayer] {detail} URL: {url}");
+                    onError?.Invoke(detail);
+                    yield break;
                 }
-                onComplete?.Invoke(results);
+
+                try
+                {
+                    var results = new List<PlayerSearchResult>();
+                    var payload = JsonUtility.FromJson<PlayerSearchResponse>(req.downloadHandler.text);
+                    if (payload != null && payload.matches != null)
+                        results.AddRange(payload.matches);
+                    onComplete?.Invoke(results);
+                }
+                catch (Exception ex)
+                {
+                    string detail = "Không thể đọc phản hồi tìm kiếm từ máy chủ.";
+                    Debug.LogWarning($"[OnlineMultiplayer] Player search parse failed: {ex.Message}");
+                    onError?.Invoke(detail);
+                }
             }
         }
 
