@@ -158,6 +158,10 @@ namespace MechChess.Multiplayer
         // WebSocket Connections & Session Versioning (prevents stale sockets triggering reconnects)
         private ClientWebSocket _gameWebSocket;
         private CancellationTokenSource _gameCts;
+        private readonly HashSet<string> _announcedIncomingFriendRequestIds = new HashSet<string>();
+        private bool _isRefreshingPendingFriendRequests;
+        private float _nextFriendRequestPollAt;
+        private const float FriendRequestPollIntervalSec = 10f;
         private int _gameSessionId = 0;
 
         private ClientWebSocket _lobbyWebSocket;
@@ -334,6 +338,15 @@ namespace MechChess.Multiplayer
                 {
                     _mainThreadQueue.Dequeue()?.Invoke();
                 }
+            }
+
+            // WebSocket delivers invitations immediately when possible. This
+            // authenticated poll is the fallback after reconnects or a missed
+            // message from a restarted cloud instance.
+            if (IsLobbyConnected && Time.unscaledTime >= _nextFriendRequestPollAt)
+            {
+                _nextFriendRequestPollAt = Time.unscaledTime + FriendRequestPollIntervalSec;
+                RefreshPendingFriendRequests();
             }
         }
 
@@ -731,7 +744,9 @@ namespace MechChess.Multiplayer
             {
                 if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
                     req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
-                req.timeout = 10;
+                // Render/Supabase can take longer than the old 10-second
+                // window after an idle cold start.
+                req.timeout = 30;
                 yield return req.SendWebRequest();
                 if (req.result != UnityWebRequest.Result.Success)
                 {
@@ -756,11 +771,14 @@ namespace MechChess.Multiplayer
 
         private void RefreshPendingFriendRequests()
         {
+            if (_isRefreshingPendingFriendRequests) return;
+            if (UserAccountManager.Instance == null || string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken)) return;
             StartCoroutine(RefreshPendingFriendRequestsRoutine());
         }
 
         private System.Collections.IEnumerator RefreshPendingFriendRequestsRoutine()
         {
+            _isRefreshingPendingFriendRequests = true;
             string baseUrl = UserAccountManager.Instance != null
                 ? UserAccountManager.Instance.backendApiBaseUrl
                 : "https://aegismech-ar.onrender.com";
@@ -768,23 +786,33 @@ namespace MechChess.Multiplayer
             {
                 if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
                     req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
-                req.timeout = 10;
+                req.timeout = 30;
                 yield return req.SendWebRequest();
+                _isRefreshingPendingFriendRequests = false;
                 if (req.result != UnityWebRequest.Result.Success) yield break;
                 FriendRequestsResponse payload = null;
                 try { payload = JsonUtility.FromJson<FriendRequestsResponse>(req.downloadHandler.text); } catch { }
                 if (payload?.requests == null || payload.requests.Length == 0) yield break;
-                FriendRequestInfo request = payload.requests[0];
-                OnFriendRequestReceivedEvent?.Invoke(request.username, request.elo, request.id);
+                foreach (FriendRequestInfo request in payload.requests)
+                {
+                    if (request != null)
+                        NotifyIncomingFriendRequest(request.username, request.elo, request.id);
+                }
             }
         }
 
-        public void SendFriendRequest(string targetUsername)
+        private void NotifyIncomingFriendRequest(string username, int elo, string requestId)
         {
-            StartCoroutine(SendFriendRequestRoutine(targetUsername));
+            if (string.IsNullOrEmpty(requestId) || !_announcedIncomingFriendRequestIds.Add(requestId)) return;
+            OnFriendRequestReceivedEvent?.Invoke(username, elo, requestId);
         }
 
-        private System.Collections.IEnumerator SendFriendRequestRoutine(string targetUsername)
+        public void SendFriendRequest(string targetUsername, Action<bool, string> onComplete = null)
+        {
+            StartCoroutine(SendFriendRequestRoutine(targetUsername, onComplete));
+        }
+
+        private System.Collections.IEnumerator SendFriendRequestRoutine(string targetUsername, Action<bool, string> onComplete)
         {
             string baseUrl = UserAccountManager.Instance != null
                 ? UserAccountManager.Instance.backendApiBaseUrl
@@ -797,14 +825,18 @@ namespace MechChess.Multiplayer
                 req.SetRequestHeader("Content-Type", "application/json");
                 if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
                     req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
-                req.timeout = 10;
+                req.timeout = 30;
                 yield return req.SendWebRequest();
                 if (req.result != UnityWebRequest.Result.Success)
                 {
-                    UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Không thể gửi lời mời: {req.error}");
+                    string errorDetail = $"HTTP {req.responseCode}: {req.error}";
+                    Debug.LogWarning($"[OnlineMultiplayer] Friend request to '{targetUsername}' failed ({errorDetail}). {req.downloadHandler?.text}");
+                    UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Không thể gửi lời mời: {errorDetail}");
+                    onComplete?.Invoke(false, errorDetail);
                     yield break;
                 }
                 UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Đã gửi lời mời tới {targetUsername.Trim()}.");
+                onComplete?.Invoke(true, "");
             }
         }
 
@@ -826,10 +858,13 @@ namespace MechChess.Multiplayer
                 req.SetRequestHeader("Content-Type", "application/json");
                 if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
                     req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
-                req.timeout = 10;
+                req.timeout = 30;
                 yield return req.SendWebRequest();
                 if (req.result == UnityWebRequest.Result.Success)
+                {
+                    _announcedIncomingFriendRequestIds.Remove(requestId);
                     RefreshFriends();
+                }
                 else
                     UIManager2D.Instance?.RecordMove($"[BẠN BÈ] Không thể xử lý lời mời: {req.error}");
             }
@@ -971,7 +1006,7 @@ namespace MechChess.Multiplayer
                             break;
 
                         case "friend_request_received":
-                            OnFriendRequestReceivedEvent?.Invoke(packet.from_username, packet.from_elo, packet.request_id);
+                            NotifyIncomingFriendRequest(packet.from_username, packet.from_elo, packet.request_id);
                             break;
 
                         case "friend_request_updated":

@@ -2749,7 +2749,7 @@ namespace MechChess.UI
             GameObject titleObj = new GameObject("TitleText");
             titleObj.transform.SetParent(headerObj.transform, false);
             _friendsDrawerHeaderTxt = titleObj.AddComponent<Text>();
-            _friendsDrawerHeaderTxt.text = AegisLocalization.T("👥 BẠN BÈ (3)", "👥 FRIENDS (3)");
+            SetFriendsDrawerHeader(GetAcceptedFriendCount(OnlineMultiplayerManager.Instance?.CachedFriends));
             _friendsDrawerHeaderTxt.font = font;
             _friendsDrawerHeaderTxt.fontSize = 18;
             _friendsDrawerHeaderTxt.fontStyle = FontStyle.Bold;
@@ -2794,11 +2794,10 @@ namespace MechChess.UI
             atRt.offsetMax = Vector2.zero;
 
             // Friends List Scroll/Container
-            GameObject containerObj = new GameObject("FriendsListContainer");
+            GameObject containerObj = new GameObject("FriendsListContainer", typeof(RectTransform));
             containerObj.transform.SetParent(_rightFriendsDrawer.transform, false);
-            _rightFriendsListContainer = containerObj.transform;
-
-            RectTransform cRt = containerObj.AddComponent<RectTransform>();
+            RectTransform cRt = containerObj.GetComponent<RectTransform>();
+            _rightFriendsListContainer = cRt;
             cRt.anchorMin = new Vector2(0.5f, 0.5f);
             cRt.anchorMax = new Vector2(0.5f, 0.5f);
             cRt.pivot = new Vector2(0.5f, 0.5f);
@@ -2807,6 +2806,28 @@ namespace MechChess.UI
 
             // Populate only from the authenticated player's accepted friends.
             UpdateRightFriendsDrawerUI(OnlineMultiplayerManager.Instance?.CachedFriends);
+        }
+
+        private int GetAcceptedFriendCount(List<FriendInfo> friends)
+        {
+            if (friends == null) return 0;
+
+            string myUsername = UserAccountManager.Instance != null ? UserAccountManager.Instance.CurrentUsername : "";
+            int count = 0;
+            foreach (var friend in friends)
+            {
+                if (friend != null && !string.Equals(friend.username, myUsername, StringComparison.OrdinalIgnoreCase))
+                    count++;
+            }
+            return count;
+        }
+
+        private void SetFriendsDrawerHeader(int friendCount)
+        {
+            if (_friendsDrawerHeaderTxt == null) return;
+            _friendsDrawerHeaderTxt.text = AegisLocalization.T(
+                $"👥 BẠN BÈ ({friendCount})",
+                $"👥 FRIENDS ({friendCount})");
         }
 
         private void ToggleFriendsDrawer()
@@ -2873,10 +2894,7 @@ namespace MechChess.UI
                 }
             }
 
-            if (_friendsDrawerHeaderTxt != null)
-            {
-                _friendsDrawerHeaderTxt.text = AegisLocalization.T($"👥 BẠN BÈ ({displayFriends.Count})", $"👥 FRIENDS ({displayFriends.Count})");
-            }
+            SetFriendsDrawerHeader(realPlayers.Count);
 
             float cardHeight = 84f;
             float spacing = 8f;
@@ -12114,8 +12132,16 @@ namespace MechChess.UI
                 if (_friendStatusTxt != null) _friendStatusTxt.text = "<color=#EF4444>Bạn không thể tự kết bạn với chính mình.</color>";
                 return;
             }
-            OnlineMultiplayerManager.Instance?.SendFriendRequest(requestedName);
-            if (_friendStatusTxt != null) _friendStatusTxt.text = $"<color=#B99A61>Đã gửi lời mời kết bạn tới '{requestedName}'.</color>";
+            if (_friendStatusTxt != null)
+                _friendStatusTxt.text = $"<color=#B99A61>Đang gửi lời mời kết bạn tới '{requestedName}'...</color>";
+
+            OnlineMultiplayerManager.Instance?.SendFriendRequest(requestedName, (success, detail) =>
+            {
+                if (_friendStatusTxt == null) return;
+                _friendStatusTxt.text = success
+                    ? $"<color=#22C55E>Đã gửi lời mời kết bạn tới '{requestedName}'.</color>"
+                    : $"<color=#EF4444>Không gửi được lời mời ({detail}). Vui lòng thử lại.</color>";
+            });
         }
 
         private void SendFriendChallenge(string targetName)
