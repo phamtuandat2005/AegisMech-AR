@@ -2420,6 +2420,20 @@ async def chess_multiplayer_ws(
                         pass
         logger.info(f"Multiplayer: Room '{room_id}' match ready: White vs Black")
 
+    async def broadcast_concluded_game(message: Optional[str] = None) -> None:
+        """Broadcast the frozen server result with the correct result for each side."""
+        for participant in list(room.players.values()):
+            try:
+                await participant.websocket.send_json({
+                    "type": "game_over",
+                    "result": room.result_for_role(participant.role) or "aborted",
+                    "winner_role": room.winner_role or "",
+                    "reason": message or room.conclusion_reason or "Match concluded.",
+                    **room.clock_payload(),
+                })
+            except Exception:
+                pass
+
     try:
         while True:
             data = await websocket.receive_json()
@@ -2431,18 +2445,7 @@ async def chess_multiplayer_ws(
                     timed_out_role = room.current_turn
                     winner_role = "black" if timed_out_role == "white" else "white"
                     room.conclude(winner_role, "timeout")
-                    timeout_payload = {
-                        "type": "game_timeout",
-                        "timed_out_role": timed_out_role,
-                        "winner_role": winner_role,
-                        "message": f"{timed_out_role.upper()} hết thời gian.",
-                        **room.clock_payload(),
-                    }
-                    for p in list(room.players.values()):
-                        try:
-                            await p.websocket.send_json(timeout_payload)
-                        except Exception:
-                            pass
+                    await broadcast_concluded_game(f"{timed_out_role.upper()} hết thời gian.")
                     continue
                 await websocket.send_json({
                     "type": "pong",
@@ -2471,18 +2474,7 @@ async def chess_multiplayer_ws(
                     timed_out_role = role
                     winner_role = "black" if role == "white" else "white"
                     room.conclude(winner_role, "timeout")
-                    timeout_payload = {
-                        "type": "game_timeout",
-                        "timed_out_role": timed_out_role,
-                        "winner_role": winner_role,
-                        "message": f"{timed_out_role.upper()} hết thời gian.",
-                        **room.clock_payload(),
-                    }
-                    for p in list(room.players.values()):
-                        try:
-                            await p.websocket.send_json(timeout_payload)
-                        except Exception:
-                            pass
+                    await broadcast_concluded_game(f"{timed_out_role.upper()} hết thời gian.")
                     continue
 
                 opponent_role = "black" if role == "white" else "white"
@@ -2542,35 +2534,12 @@ async def chess_multiplayer_ws(
                 if room.board.is_game_over():
                     winner_role = role if room.board.is_checkmate() else None
                     room.conclude(winner_role, "checkmate" if winner_role else "draw")
-                    game_over_payload = {
-                        "type": "game_over",
-                        "result": "draw" if winner_role is None else "win",
-                        "winner_role": winner_role or "",
-                        "reason": room.conclusion_reason,
-                        **room.clock_payload(),
-                    }
-                    for p in list(room.players.values()):
-                        try:
-                            await p.websocket.send_json(game_over_payload)
-                        except Exception:
-                            pass
+                    await broadcast_concluded_game()
 
             elif msg_type == "resign":
                 opponent_role = "black" if role == "white" else "white"
                 room.conclude(opponent_role, "resign")
-                opponent = room.players.get(opponent_role)
-                if opponent:
-                    try:
-                        await opponent.websocket.send_json({
-                            "type": "opponent_resigned",
-                            "role": role,
-                            "winner_role": opponent_role,
-                            "result": "win",
-                            "name": player_name,
-                            "message": f"Đối thủ '{player_name}' đã đầu hàng!"
-                        })
-                    except Exception:
-                        pass
+                await broadcast_concluded_game(f"Người chơi '{player_name}' đã đầu hàng.")
 
             elif msg_type in ("emote", "chat_emote"):
                 opponent_role = "black" if role == "white" else "white"

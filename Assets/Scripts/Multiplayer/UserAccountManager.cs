@@ -208,6 +208,8 @@ namespace MechChess.Multiplayer
         public string CurrentMatchTicket { get; private set; } = "";
         public string CurrentMatchId { get; private set; } = "";
         public string CurrentMatchRoomId { get; private set; } = "";
+        private readonly List<MatchHistoryItem> _remoteMatchHistory = new List<MatchHistoryItem>();
+        private bool _hasRemoteMatchHistory;
 
         public int CurrentGold => CurrentProfile != null ? CurrentProfile.gold : PlayerPrefs.GetInt(PrefsKeyGold, 500);
         public int CurrentGems => CurrentProfile != null ? CurrentProfile.gems : PlayerPrefs.GetInt(PrefsKeyGems, 50);
@@ -756,6 +758,11 @@ namespace MechChess.Multiplayer
             {
                 LichessBridge.Instance.ResetLocalSessionState();
             }
+            if (switchedAccount)
+            {
+                _remoteMatchHistory.Clear();
+                _hasRemoteMatchHistory = false;
+            }
 
             CurrentGmail = gmail;
             CurrentUsername = username;
@@ -897,6 +904,17 @@ namespace MechChess.Multiplayer
             return new List<MatchHistoryItem>();
         }
 
+        /// <summary>
+        /// Reads the authenticated Supabase response when available. Local
+        /// storage is retained strictly as the offline/pending-sync fallback.
+        /// </summary>
+        public List<MatchHistoryItem> GetPreferredMatchHistory()
+        {
+            return _hasRemoteMatchHistory
+                ? new List<MatchHistoryItem>(_remoteMatchHistory)
+                : GetLocalMatchHistory();
+        }
+
         public void AddLocalMatchHistory(MatchHistoryItem item)
         {
             if (item == null) return;
@@ -984,11 +1002,10 @@ namespace MechChess.Multiplayer
             {
                 if (success && remoteMatches != null)
                 {
-                    if (remoteMatches.Length > 0)
-                    {
-                        MergeMatchHistory(remoteMatches);
-                    }
-                    onComplete?.Invoke(true, GetLocalMatchHistory().ToArray());
+                    _remoteMatchHistory.Clear();
+                    _remoteMatchHistory.AddRange(remoteMatches);
+                    _hasRemoteMatchHistory = true;
+                    onComplete?.Invoke(true, remoteMatches);
                 }
                 else
                 {
@@ -1198,7 +1215,12 @@ namespace MechChess.Multiplayer
                 san_moves = sanMoves,
                 pgn = pgn
             };
-            AddLocalMatchHistory(localItem);
+            // A server-authoritative online game is displayed from Supabase.
+            // Queue local history only for local modes or failed remote sync.
+            if (!serverAuthoritativeOnline)
+            {
+                AddLocalMatchHistory(localItem);
+            }
             PlayerPrefs.Save();
 
             if (string.IsNullOrEmpty(CurrentUsername))
@@ -1335,8 +1357,8 @@ namespace MechChess.Multiplayer
                         MatchRecordResponse res = JsonUtility.FromJson<MatchRecordResponse>(req.downloadHandler.text);
                         if (res != null && res.success)
                         {
-                            // Sync server-assigned match_id into local history so MergeMatchHistory deduplicates cleanly
-                            if (localItem != null && !string.IsNullOrEmpty(res.match_id))
+                            // Keep the offline/local fallback consistent with the server ID.
+                            if (!serverAuthoritativeOnline && localItem != null && !string.IsNullOrEmpty(res.match_id))
                             {
                                 var localList = GetLocalMatchHistory();
                                 var found = localList.Find(x => x != null && x.id == localItem.id);
@@ -1377,6 +1399,7 @@ namespace MechChess.Multiplayer
                             else CurrentProfile.draws += 1;
 
                             ApplyAccount(CurrentGmail, CurrentUsername, CurrentElo, CurrentProfile);
+                            FetchMatchHistory(30, null);
                             onComplete?.Invoke(true, res);
                             yield break;
                         }
@@ -1393,6 +1416,7 @@ namespace MechChess.Multiplayer
                 if (serverAuthoritativeOnline)
                 {
                     Debug.LogWarning($"[UserAccount] Online match result pending backend sync ({req.error}).");
+                    if (localItem != null) AddLocalMatchHistory(localItem);
                     onComplete?.Invoke(false, null);
                     yield break;
                 }
@@ -1765,6 +1789,8 @@ namespace MechChess.Multiplayer
 
         public void Logout()
         {
+            _remoteMatchHistory.Clear();
+            _hasRemoteMatchHistory = false;
             CurrentGmail = "";
             CurrentUsername = "";
             CurrentElo = 1500;

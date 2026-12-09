@@ -705,6 +705,7 @@ namespace MechChess.Multiplayer
                     var payload = JsonUtility.FromJson<PlayerSearchResponse>(req.downloadHandler.text);
                     if (payload != null && payload.matches != null)
                         results.AddRange(payload.matches);
+                    Debug.Log($"[OnlineMultiplayer] SearchPlayers '{query.Trim()}' -> {results.Count} results (HTTP {req.responseCode})");
                     onComplete?.Invoke(results);
                 }
                 catch (Exception ex)
@@ -1273,7 +1274,6 @@ namespace MechChess.Multiplayer
 
                         case "game_timeout":
                             HasBothPlayers = false;
-                            IsOnlineMatch = false;
                             if (UIManager2D.Instance != null)
                             {
                                 UIManager2D.Instance.SyncAuthoritativeGameState(
@@ -1294,7 +1294,6 @@ namespace MechChess.Multiplayer
 
                         case "game_over":
                             HasBothPlayers = false;
-                            IsOnlineMatch = false;
                             if (UIManager2D.Instance != null)
                             {
                                 bool isDraw = string.Equals(packet.result, "draw", StringComparison.OrdinalIgnoreCase);

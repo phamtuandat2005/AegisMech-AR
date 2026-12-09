@@ -2260,6 +2260,13 @@ namespace MechChess.UI
             {
                 playerColor = MechChess.Multiplayer.LichessBridge.Instance.IsPlayerWhite ? PieceColor.White : PieceColor.Black;
             }
+            // Online results are defined by the server; the board's local
+            // player colour may still be its default when the socket ends.
+            else if (MechChess.Multiplayer.OnlineMultiplayerManager.Instance != null &&
+                     MechChess.Multiplayer.OnlineMultiplayerManager.Instance.IsOnlineMatch)
+            {
+                playerColor = MechChess.Multiplayer.OnlineMultiplayerManager.Instance.MyRole;
+            }
             else if (MechChess.Chess3D.ChessBoard3DManager.Instance != null)
             {
                 playerColor = MechChess.Chess3D.ChessBoard3DManager.Instance.playerColor;

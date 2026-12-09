@@ -11856,7 +11856,7 @@ namespace MechChess.UI
             mnRt.anchoredPosition = new Vector2(0f, 194f);
             mnRt.sizeDelta = new Vector2(600f, 48f);
 
-            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Tìm tất cả người chơi (ít nhất 3 ký tự)...", "Search all players (at least 3 characters)..."), new Vector2(-72f, 126f), new Vector2(416f, 48f), font);
+            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Nhập tên kỳ thủ muốn tìm...", "Search player username..."), new Vector2(-72f, 126f), new Vector2(416f, 48f), font);
             if (_friendTargetInput != null)
             {
                 _friendTargetInput.onValueChanged.AddListener(QueueFriendSearch);
@@ -11882,12 +11882,12 @@ namespace MechChess.UI
             fsRt.anchoredPosition = new Vector2(0f, 82f);
             fsRt.sizeDelta = new Vector2(580f, 26f);
 
-            GameObject containerObj = new GameObject("OnlinePlayersContainer");
+            GameObject containerObj = new GameObject("OnlinePlayersContainer", typeof(RectTransform));
             containerObj.transform.SetParent(cardObj.transform, false);
-            _onlinePlayersContainer = containerObj.transform;
-            RectTransform cRt = containerObj.AddComponent<RectTransform>();
-            cRt.anchoredPosition = new Vector2(0f, -62f);
-            cRt.sizeDelta = new Vector2(580f, 260f);
+            RectTransform cRt = containerObj.GetComponent<RectTransform>();
+            _onlinePlayersContainer = cRt;
+            cRt.anchoredPosition = new Vector2(0f, -80f);
+            cRt.sizeDelta = new Vector2(592f, 292f);
 
             CreateMenuActionButton(cardObj.transform, "BtnCloseFriendModal", AegisLocalization.T("ĐÓNG", "CLOSE"), new Vector2(0f, -266f), new Vector2(180f, 42f), ColAntiqueBrown, new Color(1f, 0.90f, 0.64f), 16, () => _friendModal.SetActive(false), font, ColGoldBorder, 1.2f);
 
@@ -11949,15 +11949,104 @@ namespace MechChess.UI
             foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
             _onlinePlayerRowObjs.Clear();
 
-            CreateTextComp(
+            Text hintTxt = CreateTextComp(
                 _onlinePlayersContainer,
-                AegisLocalization.T("Nhập ít nhất 3 ký tự để tìm người chơi trên toàn hệ thống.", "Enter at least 3 characters to search all players."),
-                16,
-                FontStyle.Italic,
-                ColTextMuted,
+                AegisLocalization.T("Nhập tối thiểu 3 ký tự để tìm kiếm kỳ thủ và gửi lời mời kết bạn.", "Enter at least 3 characters to search players and send friend requests."),
+                15,
+                FontStyle.Normal,
+                ColAntiqueBrown,
                 GetDefaultFont(),
-                new Vector2(0f, -40f),
-                new Vector2(520f, 40f));
+                new Vector2(0f, 20f),
+                new Vector2(500f, 44f));
+            if (hintTxt != null)
+            {
+                hintTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
+                _onlinePlayerRowObjs.Add(hintTxt.gameObject);
+            }
+        }
+
+        private GameObject BuildRoyalFriendRow(Transform parent, string rowName, float yPos, string username, int elo, bool isOnline, string primaryLabel, bool primaryInteractable, Action onPrimaryClick, string secondaryLabel, Action onSecondaryClick, Font font)
+        {
+            GameObject rowObj = new GameObject(rowName, typeof(RectTransform));
+            rowObj.transform.SetParent(parent, false);
+
+            Image rowBg = rowObj.AddComponent<Image>();
+            Color rowFill = new Color(0.20f, 0.12f, 0.07f, 0.96f);
+            rowBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(584, 64, 16f, rowFill, ColGoldBorder, 2f);
+            rowBg.type = Image.Type.Sliced;
+
+            RectTransform rowRt = rowObj.GetComponent<RectTransform>();
+            rowRt.anchoredPosition = new Vector2(0f, yPos);
+            rowRt.sizeDelta = new Vector2(584f, 64f);
+
+            // Left circular gold avatar ring + silhouette/avatar icon
+            GameObject avRingObj = new GameObject("AvatarRing", typeof(RectTransform));
+            avRingObj.transform.SetParent(rowObj.transform, false);
+            Image avRingImg = avRingObj.AddComponent<Image>();
+            avRingImg.sprite = ArcaneAssetLoader.GetCircleSprite(46, new Color(0.14f, 0.09f, 0.05f, 1f), ColGoldBorder, 2.2f);
+            avRingImg.raycastTarget = false;
+            RectTransform avRingRt = avRingObj.GetComponent<RectTransform>();
+            avRingRt.anchoredPosition = new Vector2(-248f, 0f);
+            avRingRt.sizeDelta = new Vector2(46f, 46f);
+
+            GameObject avIconObj = new GameObject("AvatarIcon", typeof(RectTransform));
+            avIconObj.transform.SetParent(avRingObj.transform, false);
+            Image avIconImg = avIconObj.AddComponent<Image>();
+            avIconImg.sprite = AvatarCatalog.GetRoundSprite(AvatarCatalog.DefaultFile);
+            avIconImg.preserveAspect = true;
+            avIconImg.raycastTarget = false;
+            RectTransform avIconRt = avIconObj.GetComponent<RectTransform>();
+            avIconRt.anchoredPosition = Vector2.zero;
+            avIconRt.sizeDelta = new Vector2(38f, 38f);
+
+            // Rich-text player identity: bold username ♦ Elo ♦ status
+            string statusTag = isOnline
+                ? "<color=#4ADE80>● ONLINE</color>"
+                : "<color=#9CA3AF>● OFFLINE</color>";
+            string rowText = $"<b><color=#F8F4EC>{username}</color></b>  <color=#D4AF37>◆</color>  <color=#E6D8BE>Elo {elo}</color>  <color=#D4AF37>◆</color>  {statusTag}";
+
+            float textWidth = onSecondaryClick != null ? 248f : 332f;
+            float textX = onSecondaryClick != null ? -90f : -48f;
+            Text infoTxt = CreateTextComp(rowObj.transform, rowText, 18, FontStyle.Normal, ColTextWhite, font, new Vector2(textX, 0f), new Vector2(textWidth, 42f), TextAnchor.MiddleLeft);
+            infoTxt.supportRichText = true;
+            infoTxt.resizeTextForBestFit = true;
+            infoTxt.resizeTextMinSize = 13;
+            infoTxt.resizeTextMaxSize = 18;
+
+            if (onSecondaryClick != null && !string.IsNullOrEmpty(secondaryLabel))
+            {
+                GameObject secBtn = CreateMenuActionButton(rowObj.transform, "BtnChallengeSearch", secondaryLabel, new Vector2(82f, 0f), new Vector2(88f, 44f),
+                    ColGoldCta, ColDarkBtnText, 15, onSecondaryClick, font, ColGoldBorder, 1.5f);
+                Image secImg = secBtn.GetComponent<Image>();
+                Sprite goldBtnSp = MedievalUIAssetLoader.GetButtonSprite(MedievalButtonStyle.GoldChampion) ?? MedievalUIAssetLoader.GetSprite("btn_hex_gold_radiant");
+                if (goldBtnSp != null)
+                {
+                    secImg.sprite = goldBtnSp;
+                    secImg.type = Image.Type.Sliced;
+                }
+            }
+
+            GameObject priBtn = CreateMenuActionButton(rowObj.transform, "BtnAddFriend", primaryLabel, new Vector2(208f, 0f), new Vector2(142f, 44f),
+                primaryInteractable ? ColGoldCta : new Color(0.16f, 0.11f, 0.08f, 0.92f),
+                primaryInteractable ? ColDarkBtnText : new Color(0.75f, 0.68f, 0.56f, 1f),
+                15,
+                () => { if (primaryInteractable) onPrimaryClick?.Invoke(); },
+                font,
+                primaryInteractable ? ColGoldBorder : ColMutedBorder,
+                1.5f);
+
+            if (primaryInteractable)
+            {
+                Image priImg = priBtn.GetComponent<Image>();
+                Sprite goldBtnSp = MedievalUIAssetLoader.GetButtonSprite(MedievalButtonStyle.GoldChampion) ?? MedievalUIAssetLoader.GetSprite("btn_hex_gold_radiant");
+                if (goldBtnSp != null)
+                {
+                    priImg.sprite = goldBtnSp;
+                    priImg.type = Image.Type.Sliced;
+                }
+            }
+            priBtn.GetComponent<Button>().interactable = primaryInteractable;
+            return rowObj;
         }
 
         private void UpdateFriendSearchResults(string requestedQuery, List<PlayerSearchResult> results)
@@ -11974,40 +12063,40 @@ namespace MechChess.UI
             Font font = GetDefaultFont();
             if (results == null || results.Count == 0)
             {
-                CreateTextComp(_onlinePlayersContainer, "Không tìm thấy người chơi phù hợp.", 16, FontStyle.Italic, ColTextMuted, font, new Vector2(0f, -40f), new Vector2(520f, 40f));
+                Text emptySearchTxt = CreateTextComp(_onlinePlayersContainer, AegisLocalization.T("Không tìm thấy kỳ thủ phù hợp.", "No matching players found."), 15, FontStyle.Normal, ColAntiqueBrown, font, new Vector2(0f, 20f), new Vector2(500f, 44f));
+                if (emptySearchTxt != null)
+                {
+                    emptySearchTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
+                    _onlinePlayerRowObjs.Add(emptySearchTxt.gameObject);
+                }
                 return;
             }
 
-            // Four rows fit the modal's reserved results area. More results remain
-            // available by refining the query instead of drawing over the close button.
+            // Four 52px rows fit neatly inside the 260px container (+84 down to -90) without overlapping the close button.
             for (int i = 0; i < Mathf.Min(results.Count, 4); i++)
             {
                 PlayerSearchResult player = results[i];
                 if (player == null) continue;
-                GameObject rowObj = new GameObject($"SearchPlayerRow_{i}");
-                rowObj.transform.SetParent(_onlinePlayersContainer, false);
-                Image rowBg = rowObj.AddComponent<Image>();
-                rowBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(580, 44, 12f, new Color(0.06f, 0.12f, 0.22f, 0.9f), ColMutedBorder, 1f);
-                rowBg.type = Image.Type.Sliced;
-                RectTransform rowRt = rowObj.GetComponent<RectTransform>();
-                rowRt.anchoredPosition = new Vector2(0f, -30f - i * 55f);
-                rowRt.sizeDelta = new Vector2(580f, 44f);
-
-                string status = player.is_online ? "● ONLINE" : "○ OFFLINE";
-                Color statusColor = player.is_online ? new Color(0.25f, 0.85f, 0.45f) : ColTextMuted;
-                CreateTextComp(rowObj.transform, $"{player.username}  •  Elo {player.elo}  •  {status}", 14, FontStyle.Bold, statusColor, font, new Vector2(-150f, 0f), new Vector2(290f, 30f), TextAnchor.MiddleLeft);
 
                 string targetName = player.username;
                 bool isAlreadyFriend = OnlineMultiplayerManager.Instance != null &&
                     OnlineMultiplayerManager.Instance.CachedFriends.Exists(friend => friend != null &&
                         string.Equals(friend.username, targetName, StringComparison.OrdinalIgnoreCase));
-                GameObject addButtonObj = CreateMenuActionButton(rowObj.transform, "BtnAddFriend", isAlreadyFriend ? "ĐÃ LÀ BẠN" : "KẾT BẠN", new Vector2(210f, 0f), new Vector2(140f, 34f),
-                    isAlreadyFriend ? ColGlassFill : ColGoldCta,
-                    isAlreadyFriend ? ColTextMuted : ColDarkBtnText, 13, () =>
-                    {
-                    if (!isAlreadyFriend) SendFriendRequest(targetName);
-                }, font, isAlreadyFriend ? ColMutedBorder : ColGoldBorder, 1.2f);
-                addButtonObj.GetComponent<Button>().interactable = !isAlreadyFriend;
+
+                GameObject rowObj = BuildRoyalFriendRow(
+                    _onlinePlayersContainer,
+                    $"SearchPlayerRow_{i}",
+                    108f - i * 72f,
+                    targetName,
+                    player.elo,
+                    player.is_online,
+                    isAlreadyFriend ? AegisLocalization.T("ĐÃ LÀ BẠN", "FRIENDS") : AegisLocalization.T("KẾT BẠN", "ADD"),
+                    !isAlreadyFriend,
+                    () => SendFriendRequest(targetName),
+                    player.is_online ? AegisLocalization.T("ĐẤU", "DUEL") : null,
+                    player.is_online ? (Action)(() => SendFriendChallenge(targetName)) : null,
+                    font
+                );
                 _onlinePlayerRowObjs.Add(rowObj);
             }
         }
@@ -12100,6 +12189,10 @@ namespace MechChess.UI
                 UpdateFriendsUI(OnlineMultiplayerManager.Instance.CachedFriends);
 
             if (_onlinePlayersContainer == null) return;
+            // Do not let periodic lobby presence broadcasts overwrite active search results.
+            string activeQuery = _friendTargetInput == null ? "" : _friendTargetInput.text.Trim();
+            if (activeQuery.Length >= 3) return;
+
             foreach (var obj in _onlinePlayerRowObjs) if (obj != null) Destroy(obj);
             _onlinePlayerRowObjs.Clear();
 
@@ -12112,17 +12205,17 @@ namespace MechChess.UI
                 GameObject emptyObj = new GameObject("EmptyNotice");
                 emptyObj.transform.SetParent(_onlinePlayersContainer, false);
                 Text emptyTxt = emptyObj.AddComponent<Text>();
-                emptyTxt.text = AegisLocalization.T("Chưa có người chơi khác trực tuyến.\nBạn có thể mở thêm thiết bị với Gmail khác để thử thách đấu!", "No other players online.\nYou can open another device with a different Gmail to test friend matches!");
+                emptyTxt.text = AegisLocalization.T("Hiện chưa có kỳ thủ khác trực tuyến.\nNhập tối thiểu 3 ký tự ở ô trên để tìm kiếm bạn bè.", "No other players currently online.\nEnter at least 3 characters above to search players.");
                 emptyTxt.font = font;
-                emptyTxt.fontSize = 17;
-                emptyTxt.fontStyle = FontStyle.Italic;
+                emptyTxt.fontSize = 15;
+                emptyTxt.fontStyle = FontStyle.Normal;
                 emptyTxt.alignment = TextAnchor.MiddleCenter;
-                emptyTxt.color = ColTextMuted;
-                emptyTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
+                emptyTxt.color = ColAntiqueBrown;
+                emptyTxt.horizontalOverflow = HorizontalWrapMode.Wrap;
                 emptyTxt.verticalOverflow = VerticalWrapMode.Overflow;
                 RectTransform rt = emptyObj.GetComponent<RectTransform>();
-                rt.anchoredPosition = new Vector2(0f, -60f);
-                rt.sizeDelta = new Vector2(520f, 60f);
+                rt.anchoredPosition = new Vector2(0f, 20f);
+                rt.sizeDelta = new Vector2(520f, 64f);
                 _onlinePlayerRowObjs.Add(emptyObj);
                 return;
             }
@@ -12133,22 +12226,24 @@ namespace MechChess.UI
                 string targetName = p.username;
                 int targetElo = p.elo;
 
-                GameObject rowObj = new GameObject($"PlayerRow_{i}");
-                rowObj.transform.SetParent(_onlinePlayersContainer, false);
-                Image rowBg = rowObj.AddComponent<Image>();
-                rowBg.sprite = ArcaneAssetLoader.GetGlassBoxSprite(580, 44, 12f, new Color(0.06f, 0.12f, 0.22f, 0.9f), ColMutedBorder, 1f);
-                rowBg.type = Image.Type.Sliced;
-                RectTransform rowRt = rowObj.GetComponent<RectTransform>();
-                rowRt.anchoredPosition = new Vector2(0f, -30f - i * 55f);
-                rowRt.sizeDelta = new Vector2(580f, 44f);
-
-                CreateTextComp(rowObj.transform, $"●  {targetName} (Elo {targetElo})", 18, FontStyle.Bold, ColTextWhite, font, new Vector2(-100f, 0f), new Vector2(320f, 30f));
-
-                CreateMenuActionButton(rowObj.transform, "BtnInvite", AegisLocalization.T("THÁCH ĐẤU", "CHALLENGE"), new Vector2(210f, 0f), new Vector2(120f, 34f), ColGoldCta, ColDarkBtnText, 16, () =>
-                {
-                    if (_friendTargetInput != null) _friendTargetInput.text = targetName;
-                    SendFriendChallenge(targetName);
-                }, font, ColGoldBorder, 1.2f);
+                GameObject rowObj = BuildRoyalFriendRow(
+                    _onlinePlayersContainer,
+                    $"PlayerRow_{i}",
+                    108f - i * 72f,
+                    targetName,
+                    targetElo,
+                    true,
+                    AegisLocalization.T("THÁCH ĐẤU", "CHALLENGE"),
+                    true,
+                    () =>
+                    {
+                        if (_friendTargetInput != null) _friendTargetInput.text = targetName;
+                        SendFriendChallenge(targetName);
+                    },
+                    null,
+                    null,
+                    font
+                );
 
                 _onlinePlayerRowObjs.Add(rowObj);
             }
@@ -13343,7 +13438,7 @@ namespace MechChess.UI
             List<MatchHistoryItem> allMatches = null;
             if (UserAccountManager.Instance != null)
             {
-                allMatches = UserAccountManager.Instance.GetLocalMatchHistory();
+                allMatches = UserAccountManager.Instance.GetPreferredMatchHistory();
             }
 
             List<MatchHistoryItem> filteredMatches = new List<MatchHistoryItem>();
