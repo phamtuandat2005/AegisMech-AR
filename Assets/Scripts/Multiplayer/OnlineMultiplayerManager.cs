@@ -686,7 +686,9 @@ namespace MechChess.Multiplayer
             {
                 if (UserAccountManager.Instance != null && !string.IsNullOrEmpty(UserAccountManager.Instance.AuthToken))
                     req.SetRequestHeader("Authorization", "Bearer " + UserAccountManager.Instance.AuthToken);
-                req.timeout = 10;
+                // Render's free instances can take longer than 10 seconds to wake from cold start.
+                // Keep player discovery responsive without reporting a false "not found" result.
+                req.timeout = 30;
                 yield return req.SendWebRequest();
 
                 if (req.result != UnityWebRequest.Result.Success)
