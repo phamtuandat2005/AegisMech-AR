@@ -11856,9 +11856,17 @@ namespace MechChess.UI
             mnRt.anchoredPosition = new Vector2(0f, 194f);
             mnRt.sizeDelta = new Vector2(600f, 48f);
 
-            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Tìm tất cả người chơi (ít nhất 3 ký tự)...", "Search all players (at least 3 characters)..."), new Vector2(0f, 126f), new Vector2(560f, 48f), font);
+            _friendTargetInput = CreateInputField(cardObj.transform, "TargetInput", AegisLocalization.T("Tìm tất cả người chơi (ít nhất 3 ký tự)...", "Search all players (at least 3 characters)..."), new Vector2(-72f, 126f), new Vector2(416f, 48f), font);
             if (_friendTargetInput != null)
+            {
                 _friendTargetInput.onValueChanged.AddListener(QueueFriendSearch);
+                _friendTargetInput.onEndEdit.AddListener(SearchFriendDirectory);
+            }
+
+            CreateMenuActionButton(cardObj.transform, "BtnSearchPlayers", AegisLocalization.T("TÌM", "SEARCH"), new Vector2(224f, 126f), new Vector2(120f, 48f), ColGoldCta, ColDarkBtnText, 15, () =>
+            {
+                SearchFriendDirectory(_friendTargetInput != null ? _friendTargetInput.text : "");
+            }, font, ColGoldBorder, 1.2f);
 
             GameObject fsObj = new GameObject("InviteStatus");
             fsObj.transform.SetParent(cardObj.transform, false);
